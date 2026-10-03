@@ -1,13 +1,13 @@
-﻿const CACHE_NAME = 'la-libelula-v4';
+const CACHE_NAME = 'la-libelula-v22';
 const ASSETS = [
     '/',
     '/index.html',
-    '/manifest.json',
+    '/libelula.webmanifest',
     '/favicon.png',
-    '/logo192.png',
-    '/logo512.png',
-    '/logo_premium.png',
-    '/pwa-v13.png'
+    '/pwa-v21-192.png',
+    '/pwa-v21-256.png',
+    '/pwa-v21-512.png',
+    '/pwa-v21-maskable.png'
 ];
 
 self.addEventListener('install', (event) => {
@@ -38,4 +38,3 @@ self.addEventListener('fetch', (event) => {
         fetch(event.request).catch(() => caches.match(event.request))
     );
 });
-

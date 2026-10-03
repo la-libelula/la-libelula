@@ -5,6 +5,30 @@
             "destination": "/api/:path*"
         },
         {
+            "source": "/libelula.webmanifest",
+            "destination": "/libelula.webmanifest"
+        },
+        {
+            "source": "/sw.js",
+            "destination": "/sw.js"
+        },
+        {
+            "source": "/pwa-v21-192.png",
+            "destination": "/pwa-v21-192.png"
+        },
+        {
+            "source": "/pwa-v21-256.png",
+            "destination": "/pwa-v21-256.png"
+        },
+        {
+            "source": "/pwa-v21-512.png",
+            "destination": "/pwa-v21-512.png"
+        },
+        {
+            "source": "/pwa-v21-maskable.png",
+            "destination": "/pwa-v21-maskable.png"
+        },
+        {
             "source": "/reseteo.html",
             "destination": "/reseteo.html"
         },

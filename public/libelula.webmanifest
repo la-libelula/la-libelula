@@ -9,11 +9,6 @@
     ],
     "icons": [
         {
-            "src": "favicon.ico",
-            "sizes": "192x192",
-            "type": "image/x-icon"
-        },
-        {
             "src": "pwa-v21-192.png",
             "sizes": "192x192",
             "type": "image/png"
