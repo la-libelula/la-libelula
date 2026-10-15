@@ -2,16 +2,27 @@
 import { NavLink, Outlet } from 'react-router-dom';
 import { LayoutDashboard, CalendarDays, ReceiptEuro, BarChart3, Home, Clock, Menu, X as CloseIcon, LogOut, User, ShieldCheck, HelpCircle, Bell, BellOff, Link as LinkIcon, CheckCircle2 } from 'lucide-react';
 import HelpModal from '../ui/HelpModal.jsx';
-import PinModal from '../ui/PinModal.jsx';
 import { useApp } from '../../context/AppContext';
 import { useNavigate } from 'react-router-dom';
+import { useAuth } from '../../context/AuthContext';
 
 const Layout = () => {
     const [isHelpOpen, setIsHelpOpen] = useState(false);
-    const [isPinModalOpen, setIsPinModalOpen] = useState(false);
     const [showCopyToast, setShowCopyToast] = useState(false);
-    const { visualNotification, setVisualNotification, isSettingsAuthorized, setIsSettingsAuthorized } = useApp();
+    const { visualNotification, setVisualNotification } = useApp();
     const navigate = useNavigate();
+    const { signOut } = useAuth();
+    const [isLoggingOut, setIsLoggingOut] = useState(false);
+
+    const handleLogout = async () => {
+        setIsLoggingOut(true);
+        try {
+            await signOut();
+            navigate('/login');
+        } catch (error) {
+            setIsLoggingOut(false);
+        }
+    };
 
     const [copiedHouse, setCopiedHouse] = useState('');
 
@@ -29,21 +40,12 @@ const Layout = () => {
         { to: '/expenses', icon: ReceiptEuro, label: 'Gastos' },
         { to: '/stats', icon: BarChart3, label: 'Stats' },
         { to: '/history', icon: Clock, label: 'Historial' },
-        { to: '/settings', icon: ShieldCheck, label: 'Precios' },
+          { to: '/settings', icon: ShieldCheck, label: 'Precios' },
     ];
 
     return (
         <div style={{ display: 'flex', minHeight: '100vh', backgroundColor: 'var(--color-background)', flexDirection: 'column' }}>
             <HelpModal isOpen={isHelpOpen} onClose={() => setIsHelpOpen(false)} />
-            <PinModal 
-                isOpen={isPinModalOpen} 
-                onClose={() => setIsPinModalOpen(false)} 
-                onSuccess={() => {
-                    setIsPinModalOpen(false);
-                    setIsSettingsAuthorized(true);
-                    navigate('/settings');
-                }} 
-            />
 
             {/* Visual Notification Toast */}
             {visualNotification && (
@@ -207,6 +209,24 @@ const Layout = () => {
                     >
                         <HelpCircle size={22} />
                     </button>
+                    <button
+                        onClick={handleLogout}
+                        disabled={isLoggingOut}
+                        style={{
+                            background: 'rgba(239, 68, 68, 0.1)',
+                            border: '1px solid rgba(239, 68, 68, 0.2)',
+                            color: '#ef4444',
+                            display: 'flex',
+                            alignItems: 'center',
+                            padding: '8px',
+                            borderRadius: '50%',
+                            cursor: isLoggingOut ? 'not-allowed' : 'pointer',
+                            opacity: isLoggingOut ? 0.7 : 1
+                        }}
+                        title="Cerrar sesión"
+                    >
+                        <LogOut size={22} />
+                    </button>
                 </div>
             </header>
 
@@ -222,6 +242,7 @@ const Layout = () => {
                         flexDirection: 'column',
                         position: 'fixed',
                         height: '100vh',
+                        overflowY: 'auto',
                         left: 0,
                         top: 0,
                         zIndex: 10
@@ -260,12 +281,6 @@ const Layout = () => {
                             <NavLink
                                 key={item.to}
                                 to={item.to}
-                                onClick={(e) => {
-                                    if (item.to === '/settings' && !isSettingsAuthorized) {
-                                        e.preventDefault();
-                                        setIsPinModalOpen(true);
-                                    }
-                                }}
                                 className={({ isActive }) => isActive ? 'nav-item active' : 'nav-item'}
                                 style={({ isActive }) => ({
                                     display: 'flex',
@@ -354,6 +369,30 @@ const Layout = () => {
                             <HelpCircle size={18} />
                             <span>Ayuda y Soporte</span>
                         </button>
+
+                        <button
+                            onClick={handleLogout}
+                            disabled={isLoggingOut}
+                            style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '0.75rem',
+                                padding: '0.85rem 1rem',
+                                borderRadius: 'var(--radius-md)',
+                                background: 'rgba(239, 68, 68, 0.1)',
+                                border: '1px solid rgba(239, 68, 68, 0.2)',
+                                color: '#ef4444',
+                                cursor: isLoggingOut ? 'not-allowed' : 'pointer',
+                                transition: 'all 0.2s',
+                                fontSize: '0.9rem',
+                                fontWeight: 600,
+                                width: '100%',
+                                opacity: isLoggingOut ? 0.7 : 1
+                            }}
+                        >
+                            <LogOut size={18} />
+                            <span>{isLoggingOut ? 'Saliendo...' : 'Cerrar sesión'}</span>
+                        </button>
                         <p style={{ color: 'var(--color-text-muted)', fontSize: '0.75rem', textAlign: 'center', opacity: 0.6 }}>© 2026 La Libélula</p>
                     </div>
                 </aside>
@@ -394,12 +433,6 @@ const Layout = () => {
                     <NavLink
                         key={item.to}
                         to={item.to}
-                        onClick={(e) => {
-                            if (item.to === '/settings' && !isSettingsAuthorized) {
-                                e.preventDefault();
-                                setIsPinModalOpen(true);
-                            }
-                        }}
                         style={({ isActive }) => ({
                             display: 'flex',
                             flexDirection: 'column',
@@ -451,3 +484,12 @@ const Layout = () => {
 };
 
 export default Layout;
+
+
+
+
+
+
+
+
+
