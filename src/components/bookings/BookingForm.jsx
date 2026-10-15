@@ -1,17 +1,81 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useApp } from '../../context/AppContext';
+import { useAuth } from '../../context/AuthContext';
 import { HOUSES, CHANNELS } from '../../utils/constants';
 import Button from '../ui/Button';
 import Input from '../ui/Input';
 import Select from '../ui/Select';
 import DateRangePicker from '../ui/DateRangePicker';
 import { differenceInDays, parseISO } from 'date-fns';
-import { Save, X, Trash2, Send } from 'lucide-react';
+import { Save, X, Trash2, Send, Calculator, AlertTriangle, Check, Loader2 } from 'lucide-react';
+import { calculateStayPricing, generateStayNights } from '../../utils/stayPricing';
 
 const BookingForm = ({ onClose, initialData = null }) => {
-    const { addBooking, updateBooking, deleteBooking, sendToViajeros, bookings } = useApp();
+    const {
+        addBooking,
+        updateBooking,
+        deleteBooking,
+        sendToViajeros,
+        bookings,
+        houses,
+        calendarSettings,
+        pricingSeasons,
+        pricingSpecialPeriods,
+        loading
+    } = useApp();
+    const { session } = useAuth();
     const [isSending, setIsSending] = useState(false);
     const [sentStatus, setSentStatus] = useState(null); // 'success' | 'error' | null
+    const [suggestedState, setSuggestedState] = useState(null);
+
+    // FASE P7-E5A.9A: Carga e integración de Suplementos de Paquete
+    const [packageSupplements, setPackageSupplements] = useState([]);
+    const [packageSupplementsLoading, setPackageSupplementsLoading] = useState(false);
+    const [packageSupplementsError, setPackageSupplementsError] = useState(null);
+    const [packageSupplementsFetched, setPackageSupplementsFetched] = useState(false);
+
+    const fetchPackageSupplements = useCallback(async () => {
+        setPackageSupplementsLoading(true);
+        setPackageSupplementsError(null);
+        try {
+            const headers = {};
+            if (session?.access_token) {
+                headers['Authorization'] = `Bearer ${session.access_token}`;
+            }
+            const res = await fetch('/api/pricing-package-supplements?is_active=true', {
+                headers,
+                cache: 'no-store'
+            });
+            if (res.ok) {
+                const data = await res.json();
+                setPackageSupplements(Array.isArray(data) ? data : []);
+                setPackageSupplementsFetched(true);
+                setPackageSupplementsError(null);
+                return { success: true, count: Array.isArray(data) ? data.length : 0 };
+            }
+            let errMsg = `Error del servidor al recuperar suplementos (HTTP ${res.status}).`;
+            const errPayload = await res.json().catch(() => ({}));
+            if (errPayload?.error) errMsg = errPayload.error;
+            setPackageSupplements([]);
+            setPackageSupplementsFetched(false);
+            setPackageSupplementsError(errMsg);
+            return { success: false, error: errMsg };
+        } catch (err) {
+            const errMsg = `Error de red al recuperar suplementos: ${err.message}`;
+            setPackageSupplements([]);
+            setPackageSupplementsFetched(false);
+            setPackageSupplementsError(errMsg);
+            return { success: false, error: errMsg };
+        } finally {
+            setPackageSupplementsLoading(false);
+        }
+    }, [session?.access_token]);
+
+    useEffect(() => {
+        if (!packageSupplementsFetched && !packageSupplementsLoading && !packageSupplementsError) {
+            fetchPackageSupplements();
+        }
+    }, [packageSupplementsFetched, packageSupplementsLoading, packageSupplementsError, fetchPackageSupplements]);
 
     const [formData, setFormData] = useState({
         houseId: HOUSES[0].id,
@@ -39,7 +103,144 @@ const BookingForm = ({ onClose, initialData = null }) => {
 
     const handleChange = (e) => {
         const { name, value } = e.target;
+        if (name === 'houseId' || name === 'channelId' || name === 'checkIn' || name === 'checkOut') {
+            setSuggestedState(null);
+        }
         setFormData(prev => ({ ...prev, [name]: value }));
+    };
+
+    // Clave contextual para invalidar instantáneamente cualquier sugerencia obsoleta
+    // incluso si cambian props (initialData) o campos sin remontar el componente.
+    const currentSuggestionKey = `${initialData?.id ?? 'new'}|${formData.houseId}|${formData.checkIn}|${formData.checkOut}|${formData.channelId}`;
+
+    useEffect(() => {
+        setSuggestedState(null);
+    }, [initialData, formData.houseId, formData.checkIn, formData.checkOut, formData.channelId]);
+
+    const currentHouseObj = Array.isArray(houses)
+        ? houses.find(h => h.id === formData.houseId) || null
+        : null;
+
+    const isPricingDataIncomplete = Boolean(
+        loading ||
+        packageSupplementsLoading ||
+        Boolean(packageSupplementsError) ||
+        !packageSupplementsFetched ||
+        !formData.houseId ||
+        !currentHouseObj ||
+        !Array.isArray(bookings) ||
+        !Array.isArray(calendarSettings) ||
+        !Array.isArray(pricingSeasons) ||
+        !Array.isArray(pricingSpecialPeriods)
+    );
+
+    const validNightsList = (formData.checkIn && formData.checkOut)
+        ? generateStayNights(formData.checkIn, formData.checkOut)
+        : null;
+    const validNightsCount = validNightsList ? validNightsList.length : 0;
+
+    const activeSuggestion = (suggestedState && suggestedState.contextKey === currentSuggestionKey)
+        ? suggestedState
+        : null;
+
+    const formatEuro = (val) => {
+        if (val === null || val === undefined || !Number.isFinite(Number(val))) return '—';
+        const num = Number(val);
+        if (Number.isInteger(num)) return `${num} €`;
+        return `${num.toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
+    };
+
+    const formatPricingMethod = (method) => {
+        if (method === 'out_of_season_daily') return 'Suma diaria orientativa (Tarifa Maestra / Ajustes)';
+        if (method === 'daily') return 'Tarifa diaria';
+        if (method === 'weekly_package') return 'Paquete semanal';
+        if (method === 'weekly_prorated') return 'Paquete semanal proporcional';
+        if (method === 'monthly_package') return 'Paquete mensual';
+        if (method === 'monthly_prorated') return 'Paquete mensual proporcional';
+        if (method === 'custom_mix') return 'Combinación óptima (paquetes + noches)';
+        return 'Sin tarifa aplicable';
+    };
+
+    const formatReasonWarning = (reason, res) => {
+        if (reason === 'INVALID_DATE_RANGE') {
+            return 'El rango de fechas no es válido (la salida debe ser posterior a la entrada).';
+        }
+        if (reason === 'OUT_OF_SEASON') {
+            return 'Fechas sin temporada: una o más noches no pertenecen a ninguna Temporada Base configurada.';
+        }
+        if (reason === 'BLOCKED_DATES') {
+            return 'Fechas bloqueadas: una o más noches están cerradas manualmente en el calendario.';
+        }
+        if (reason === 'OCCUPIED_DATES') {
+            return 'Fechas ocupadas: una o más noches coinciden con otra reserva en los datos cargados.';
+        }
+        if (reason === 'MIN_STAY_NOT_MET') {
+            const req = res?.minStayRequired || 2;
+            const n = res?.nightsCount ?? 0;
+            return `Estancia mínima no alcanzada: se requieren al menos ${req} ${req === 1 ? 'noche' : 'noches'} (seleccionadas: ${n}).`;
+        }
+        if (reason === 'INVALID_DAILY_PRICE') {
+            return 'Precio diario inválido: alguna noche carece de tarifa válida configurada.';
+        }
+        return reason;
+    };
+
+    const handleCalculateSuggestion = () => {
+        if (!formData.checkIn || !formData.checkOut) {
+            return;
+        }
+        if (isPricingDataIncomplete) {
+            setSuggestedState({
+                contextKey: currentSuggestionKey,
+                incompleteData: true,
+                result: null
+            });
+            return;
+        }
+        const result = calculateStayPricing({
+            houseId: formData.houseId,
+            checkIn: formData.checkIn,
+            checkOut: formData.checkOut,
+            house: currentHouseObj,
+            calendarSettings,
+            pricingSeasons,
+            pricingSpecialPeriods,
+            bookings,
+            defaultMinStay: 2,
+            excludeBookingId: initialData?.id ?? null,
+            allowOutOfSeason: true,
+            packageSupplements
+        });
+        setSuggestedState({
+            contextKey: currentSuggestionKey,
+            incompleteData: false,
+            result
+        });
+    };
+
+    const handleApplySuggestion = () => {
+        if (
+            !activeSuggestion ||
+            activeSuggestion.contextKey !== currentSuggestionKey ||
+            activeSuggestion.incompleteData ||
+            isPricingDataIncomplete
+        ) {
+            return;
+        }
+        const res = activeSuggestion.result;
+        if (
+            !res ||
+            res.isEligible !== true ||
+            typeof res.totalPrice !== 'number' ||
+            !Number.isFinite(res.totalPrice) ||
+            res.totalPrice <= 0
+        ) {
+            return;
+        }
+        setFormData(prev => ({
+            ...prev,
+            totalAmount: String(res.totalPrice)
+        }));
     };
 
     const checkOverlap = (start, end, houseId, excludeId = null) => {
@@ -173,9 +374,284 @@ const BookingForm = ({ onClose, initialData = null }) => {
                 label="Fechas de Estancia"
                 checkIn={formData.checkIn}
                 checkOut={formData.checkOut}
-                onChange={({ checkIn, checkOut }) => setFormData(prev => ({ ...prev, checkIn, checkOut }))}
+                onChange={({ checkIn, checkOut }) => {
+                    setSuggestedState(null);
+                    setFormData(prev => ({ ...prev, checkIn, checkOut }));
+                }}
                 required
             />
+
+            {/* FILA COMPACTA: NOCHES + BOTÓN CALCULAR PRECIO SUGERIDO (FASE P6-C) */}
+            <div
+                style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: '0.6rem',
+                    marginTop: '-0.5rem'
+                }}
+            >
+                <div style={{ fontSize: '0.82rem', color: 'var(--color-text-muted)', fontWeight: 600 }}>
+                    {validNightsCount > 0 ? (
+                        <span>
+                            Estancia seleccionada: <strong style={{ color: 'var(--color-primary)' }}>{validNightsCount} {validNightsCount === 1 ? 'noche' : 'noches'}</strong>
+                        </span>
+                    ) : (
+                        <span>Selecciona entrada y salida para calcular tarifa sugerida</span>
+                    )}
+                </div>
+
+                <button
+                    type="button"
+                    onClick={handleCalculateSuggestion}
+                    disabled={!formData.checkIn || !formData.checkOut || packageSupplementsLoading}
+                    style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '0.4rem',
+                        padding: '0.45rem 0.85rem',
+                        borderRadius: '10px',
+                        border: '1px solid var(--color-primary)',
+                        backgroundColor: 'white',
+                        color: 'var(--color-primary)',
+                        fontSize: '0.8rem',
+                        fontWeight: 700,
+                        cursor: (!formData.checkIn || !formData.checkOut || packageSupplementsLoading) ? 'not-allowed' : 'pointer',
+                        opacity: (!formData.checkIn || !formData.checkOut || packageSupplementsLoading) ? 0.5 : 1,
+                        transition: 'all 0.2s'
+                    }}
+                >
+                    {packageSupplementsLoading ? (
+                        <>
+                            <Loader2 size={15} className="animate-spin" />
+                            Cargando suplementos...
+                        </>
+                    ) : (
+                        <>
+                            <Calculator size={15} />
+                            Calcular precio sugerido
+                        </>
+                    )}
+                </button>
+            </div>
+
+            {/* PANEL DE RESULTADO DE PRECIO SUGERIDO BAJO DEMANDA */}
+            {activeSuggestion && (
+                <div
+                    style={{
+                        padding: '0.85rem 1rem',
+                        borderRadius: '12px',
+                        border: '1px dashed var(--color-primary)',
+                        backgroundColor: 'var(--color-surface)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '0.6rem',
+                        fontSize: '0.82rem'
+                    }}
+                >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem' }}>
+                        <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#92400e', backgroundColor: '#fffbeb', border: '1px solid #fde68a', padding: '2px 8px', borderRadius: '20px' }}>
+                            Precio orientativo con datos cargados · Disponibilidad no verificada
+                        </span>
+                        <button
+                            type="button"
+                            onClick={() => setSuggestedState(null)}
+                            title="Cerrar sugerencia"
+                            style={{ background: 'none', border: 'none', color: 'var(--color-text-muted)', cursor: 'pointer', padding: '2px' }}
+                        >
+                            <X size={15} />
+                        </button>
+                    </div>
+
+                    {packageSupplementsError ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', padding: '0.65rem 0.85rem', borderRadius: '8px', backgroundColor: '#fef2f2', border: '1px solid #fecaca', color: '#991b1b' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 700, fontSize: '0.8rem' }}>
+                                <AlertTriangle size={15} style={{ flexShrink: 0, color: '#dc2626' }} />
+                                <span>Error al sincronizar suplementos de paquete</span>
+                            </div>
+                            <div style={{ fontSize: '0.76rem', color: '#7f1d1d', lineHeight: 1.4 }}>
+                                No se puede calcular el precio sugerido con garantías debido a un fallo al recuperar los suplementos de paquete: <strong>{packageSupplementsError}</strong>. Para evitar presupuestos incompletos, el cálculo de precio sugerido permanece bloqueado.
+                            </div>
+                            <div>
+                                <button
+                                    type="button"
+                                    onClick={() => fetchPackageSupplements()}
+                                    disabled={packageSupplementsLoading}
+                                    style={{
+                                        padding: '0.35rem 0.75rem',
+                                        borderRadius: '6px',
+                                        border: '1px solid #dc2626',
+                                        backgroundColor: '#fee2e2',
+                                        color: '#991b1b',
+                                        fontSize: '0.74rem',
+                                        fontWeight: 700,
+                                        cursor: packageSupplementsLoading ? 'not-allowed' : 'pointer'
+                                    }}
+                                >
+                                    {packageSupplementsLoading ? 'Reintentando...' : 'Reintentar carga de suplementos'}
+                                </button>
+                            </div>
+                        </div>
+                    ) : (activeSuggestion.incompleteData || isPricingDataIncomplete || !activeSuggestion.result) ? (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: '#991b1b', fontWeight: 600 }}>
+                            {loading || packageSupplementsLoading ? (
+                                <>
+                                    <Loader2 size={15} className="animate-spin" />
+                                    <span>Cargando datos de tarifas y suplementos...</span>
+                                </>
+                            ) : (
+                                <>
+                                    <AlertTriangle size={15} style={{ flexShrink: 0 }} />
+                                    <span>No se puede verificar el precio sugerido con los datos disponibles en este momento.</span>
+                                </>
+                            )}
+                        </div>
+                    ) : (() => {
+                        const res = activeSuggestion.result;
+                        const pkg = res.breakdown?.packageBreakdown;
+                        const canApply = res.isEligible === true && typeof res.totalPrice === 'number' && Number.isFinite(res.totalPrice) && res.totalPrice > 0;
+
+                        return (
+                            <>
+                                {res.isOutOfSeason && (
+                                    <div style={{
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        gap: '0.5rem',
+                                        padding: '0.45rem 0.65rem',
+                                        borderRadius: '8px',
+                                        backgroundColor: '#fffbeb',
+                                        border: '1px solid #fde68a',
+                                        color: '#92400e',
+                                        fontSize: '0.76rem',
+                                        fontWeight: 600
+                                    }}>
+                                        <AlertTriangle size={14} style={{ flexShrink: 0, color: '#d97706' }} />
+                                        <span>Presupuesto orientativo sin Temporada Base: calculado por suma diaria con Tarifas Maestras / Ajustes manuales (sin descuentos de paquete).</span>
+                                    </div>
+                                )}
+
+                                {/* Resumen de importe, método y estancia mínima */}
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.6rem' }}>
+                                    <div>
+                                        <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', fontWeight: 600 }}>
+                                            {res.isOutOfSeason ? 'Importe orientativo sin temporada' : 'Importe sugerido'} ({res.nightsCount} {res.nightsCount === 1 ? 'noche' : 'noches'})
+                                        </div>
+                                        <div style={{ fontSize: '1.15rem', fontWeight: 800, color: canApply ? 'var(--color-primary)' : 'var(--color-text-muted)' }}>
+                                            {canApply ? formatEuro(res.totalPrice) : 'Sin precio sugerido aplicable'}
+                                        </div>
+                                    </div>
+
+                                    {canApply && (
+                                        <button
+                                            type="button"
+                                            onClick={handleApplySuggestion}
+                                            style={{
+                                                display: 'inline-flex',
+                                                alignItems: 'center',
+                                                gap: '0.4rem',
+                                                padding: '0.5rem 0.9rem',
+                                                borderRadius: '10px',
+                                                border: 'none',
+                                                backgroundColor: 'var(--color-primary)',
+                                                color: 'white',
+                                                fontSize: '0.8rem',
+                                                fontWeight: 700,
+                                                cursor: 'pointer'
+                                            }}
+                                        >
+                                            <Check size={15} />
+                                            Aplicar precio sugerido
+                                        </button>
+                                    )}
+                                </div>
+
+                                {/* Metadatos de método, estancia mínima y desglose */}
+                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem 1rem', color: 'var(--color-text)', fontSize: '0.78rem' }}>
+                                    <div>
+                                        <span style={{ color: 'var(--color-text-muted)' }}>Método: </span>
+                                        <strong>{formatPricingMethod(res.pricingMethod)}</strong>
+                                    </div>
+                                    <div>
+                                        <span style={{ color: 'var(--color-text-muted)' }}>Mínimo requerido: </span>
+                                        <strong>
+                                            {res.minStayRequired > 0 && res.breakdown?.nights?.some(n => n.hasSeason)
+                                                ? `${res.minStayRequired} ${res.minStayRequired === 1 ? 'noche' : 'noches'}`
+                                                : '—'}
+                                        </strong>
+                                    </div>
+                                    {res.breakdown?.dailySum !== null && (
+                                        <div>
+                                            <span style={{ color: 'var(--color-text-muted)' }}>Suma diaria base: </span>
+                                            <strong>{formatEuro(res.breakdown.dailySum)}</strong>
+                                        </div>
+                                    )}
+                                </div>
+
+                                {pkg ? (
+                                    <div style={{ fontSize: '0.76rem', color: 'var(--color-text)', backgroundColor: 'rgba(46, 90, 53, 0.06)', padding: '0.55rem 0.75rem', borderRadius: '8px', display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+                                            <div>
+                                                <strong>Precio base paquete: </strong>
+                                                <span>{formatEuro(pkg.basePackagePrice)}</span>
+                                            </div>
+                                            {pkg.supplementTotal > 0 && (
+                                                <div style={{ color: '#b45309', fontWeight: 700 }}>
+                                                    + {formatEuro(pkg.supplementTotal)} suplementos
+                                                </div>
+                                            )}
+                                            <div>
+                                                <strong>Total sugerido: </strong>
+                                                <span style={{ color: 'var(--color-primary)', fontWeight: 800 }}>{formatEuro(res.totalPrice)}</span>
+                                            </div>
+                                        </div>
+                                        {pkg.description && (
+                                            <div style={{ color: 'var(--color-text-muted)', fontSize: '0.74rem' }}>
+                                                {pkg.description}
+                                            </div>
+                                        )}
+                                        {Array.isArray(pkg.supplements) && pkg.supplements.length > 0 && (
+                                            <div style={{ marginTop: '0.2rem', paddingTop: '0.35rem', borderTop: '1px dashed rgba(46, 90, 53, 0.2)' }}>
+                                                <div style={{ fontWeight: 700, fontSize: '0.73rem', marginBottom: '0.15rem' }}>Suplementos aplicados en el paquete:</div>
+                                                <ul style={{ margin: 0, paddingLeft: '1.1rem', fontSize: '0.72rem', display: 'flex', flexDirection: 'column', gap: '0.15rem' }}>
+                                                    {pkg.supplements.map((s, idx) => (
+                                                        <li key={idx}>
+                                                            <strong>{s.date}</strong> — {s.name}: <span style={{ color: '#b45309', fontWeight: 700 }}>+{formatEuro(s.amount)}</span> <span style={{ color: 'var(--color-text-muted)', fontSize: '0.7rem' }}>({s.applies_to === 'both' ? 'Semanal/Mensual' : s.applies_to === 'monthly' ? 'Solo Mensual' : 'Solo Semanal'})</span>
+                                                        </li>
+                                                    ))}
+                                                </ul>
+                                            </div>
+                                        )}
+                                    </div>
+                                ) : (
+                                    res.pricingMethod === 'daily' && (
+                                        <div style={{ fontSize: '0.76rem', color: 'var(--color-text)', backgroundColor: 'rgba(0, 0, 0, 0.03)', padding: '0.45rem 0.65rem', borderRadius: '8px' }}>
+                                            <strong>Tarifa diaria: </strong>
+                                            {res.nightsCount} {res.nightsCount === 1 ? 'noche calculada' : 'noches calculadas'} por suma diaria ({formatEuro(res.totalPrice)})
+                                        </div>
+                                    )
+                                )}
+
+                                {/* Advertencias si no es elegible */}
+                                {!res.isEligible && res.reasons?.length > 0 && (
+                                    <div style={{ padding: '0.6rem 0.75rem', borderRadius: '8px', backgroundColor: '#fef2f2', border: '1px solid #fecaca', color: '#991b1b' }}>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontWeight: 700, marginBottom: '0.25rem', fontSize: '0.78rem' }}>
+                                            <AlertTriangle size={14} style={{ flexShrink: 0 }} />
+                                            <span>Advertencias detectadas en los datos cargados:</span>
+                                        </div>
+                                        <ul style={{ margin: 0, paddingLeft: '1.15rem', fontSize: '0.76rem', display: 'flex', flexDirection: 'column', gap: '0.15rem' }}>
+                                            {res.reasons.map(r => (
+                                                <li key={r}>{formatReasonWarning(r, res)}</li>
+                                            ))}
+                                        </ul>
+                                    </div>
+                                )}
+                            </>
+                        );
+                    })()}
+                </div>
+            )}
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
                 <Input

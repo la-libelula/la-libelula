@@ -1,0 +1,27 @@
+# Dependencias y compilación
+node_modules
+dist
+.vercel
+.gemini
+village
+.DS_Store
+
+# Archivos de entorno locales (Vercel Cloud inyecta sus propias variables)
+.env*
+
+# Scripts temporales y de depuración
+debug_*.*
+fix.*
+fix_*.*
+*.tmp
+*.log
+build_output.txt
+temp_font.txt
+run.bat
+
+# Pruebas y herramientas de diagnóstico locales
+check_schema.js
+debug_booking.js
+test_asset.js
+test_asset_new.js
+test_stayPricing.mjs

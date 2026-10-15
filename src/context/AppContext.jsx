@@ -10,6 +10,8 @@ export const AppProvider = ({ children }) => {
     const [bookings, setBookings] = useState([]);
     const [expenses, setExpenses] = useState([]);
     const [calendarSettings, setCalendarSettings] = useState([]);
+    const [pricingSeasons, setPricingSeasons] = useState([]);
+    const [pricingSpecialPeriods, setPricingSpecialPeriods] = useState([]);
     const [houses, setHouses] = useState(HOUSES); // Iniciar con los nombres por defecto
     const [loading, setLoading] = useState(true);
     const [isSettingsAuthorized, setIsSettingsAuthorized] = useState(false);
@@ -28,6 +30,14 @@ export const AppProvider = ({ children }) => {
 
             const { data: sData, error: sError } = await supabase.from('calendar_settings').select('*');
             if (!sError) setCalendarSettings(sData || []);
+
+            const { data: psData, error: psError } = await supabase.from('pricing_seasons').select('*').order('start_date', { ascending: true });
+            if (!psError) setPricingSeasons(psData || []);
+            else console.error('Error fetching pricing_seasons:', psError);
+
+            const { data: pspData, error: pspError } = await supabase.from('pricing_special_periods').select('*').order('start_date', { ascending: true });
+            if (!pspError) setPricingSpecialPeriods(pspData || []);
+            else console.error('Error fetching pricing_special_periods:', pspError);
 
             const { data: hData, error: hError } = await supabase.from('houses').select('*');
             if (!hError && hData && hData.length > 0) {
@@ -312,15 +322,25 @@ export const AppProvider = ({ children }) => {
     };
 
     const updateCalendarSetting = async (setting) => {
-        const { error } = await supabase.from('calendar_settings').upsert([setting]);
-        if (error) console.error(error);
-        else fetchData();
+        const { error } = await supabase
+            .from('calendar_settings')
+            .upsert([setting], { onConflict: 'house_id,date' });
+        if (error) {
+            console.error('Error al actualizar ajuste:', error);
+            throw error;
+        }
+        await fetchData();
     };
 
     const updateBulkCalendarSettings = async (settingsArray) => {
-        const { error } = await supabase.from('calendar_settings').upsert(settingsArray);
-        if (error) console.error(error);
-        else fetchData();
+        const { error } = await supabase
+            .from('calendar_settings')
+            .upsert(settingsArray, { onConflict: 'house_id,date' });
+        if (error) {
+            console.error('Error al actualizar lote masivo:', error);
+            throw error;
+        }
+        await fetchData();
     };
 
     const updateHouseSettings = async (houseId, data) => {
@@ -377,6 +397,170 @@ export const AppProvider = ({ children }) => {
             .eq('date', date);
         if (error) console.error(error);
         else fetchData();
+    };
+
+    const createPricingSeason = async (seasonData, token) => {
+        if (!token) {
+            const err = new Error('No hay sesión de administrador activa.');
+            err.status = 401;
+            throw err;
+        }
+
+        const response = await fetch('/api/pricing-seasons', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${token}`
+            },
+            body: JSON.stringify(seasonData)
+        });
+
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+            const err = new Error(data?.error || 'Error al crear la temporada.');
+            err.status = response.status;
+            err.code = data?.code;
+            throw err;
+        }
+
+        await fetchData();
+        return data;
+    };
+
+    const updatePricingSeason = async (id, seasonData, token) => {
+        if (!token) {
+            const err = new Error('No hay sesión de administrador activa.');
+            err.status = 401;
+            throw err;
+        }
+
+        const response = await fetch(`/api/pricing-seasons?id=${encodeURIComponent(id)}`, {
+            method: 'PATCH',
+            headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${token}`
+            },
+            body: JSON.stringify(seasonData)
+        });
+
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+            const err = new Error(data?.error || 'Error al actualizar la temporada.');
+            err.status = response.status;
+            err.code = data?.code;
+            throw err;
+        }
+
+        await fetchData();
+        return data;
+    };
+
+    const deletePricingSeason = async (id, token) => {
+        if (!token) {
+            const err = new Error('No hay sesión de administrador activa.');
+            err.status = 401;
+            throw err;
+        }
+
+        const response = await fetch(`/api/pricing-seasons?id=${encodeURIComponent(id)}`, {
+            method: 'DELETE',
+            headers: {
+                'Authorization': `Bearer ${token}`
+            }
+        });
+
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+            const err = new Error(data?.error || 'Error al eliminar la temporada.');
+            err.status = response.status;
+            err.code = data?.code;
+            throw err;
+        }
+
+        await fetchData();
+        return data;
+    };
+
+    const createPricingSpecialPeriod = async (periodData, token) => {
+        if (!token) {
+            const err = new Error('No hay sesión de administrador activa.');
+            err.status = 401;
+            throw err;
+        }
+
+        const response = await fetch('/api/pricing-special-periods', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Authorization': 'Bearer ' + token
+            },
+            body: JSON.stringify(periodData)
+        });
+
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+            const err = new Error(data?.error || 'Error al crear el periodo especial.');
+            err.status = response.status;
+            err.code = data?.code;
+            throw err;
+        }
+
+        await fetchData();
+        return data;
+    };
+
+    const updatePricingSpecialPeriod = async (id, periodData, token) => {
+        if (!token) {
+            const err = new Error('No hay sesión de administrador activa.');
+            err.status = 401;
+            throw err;
+        }
+
+        const response = await fetch('/api/pricing-special-periods?id=' + encodeURIComponent(id), {
+            method: 'PATCH',
+            headers: {
+                'Content-Type': 'application/json',
+                'Authorization': 'Bearer ' + token
+            },
+            body: JSON.stringify(periodData)
+        });
+
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+            const err = new Error(data?.error || 'Error al actualizar el periodo especial.');
+            err.status = response.status;
+            err.code = data?.code;
+            throw err;
+        }
+
+        await fetchData();
+        return data;
+    };
+
+    const deletePricingSpecialPeriod = async (id, token) => {
+        if (!token) {
+            const err = new Error('No hay sesión de administrador activa.');
+            err.status = 401;
+            throw err;
+        }
+
+        const response = await fetch('/api/pricing-special-periods?id=' + encodeURIComponent(id), {
+            method: 'DELETE',
+            headers: {
+                'Authorization': 'Bearer ' + token
+            }
+        });
+
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+            const err = new Error(data?.error || 'Error al eliminar el periodo especial.');
+            err.status = response.status;
+            err.code = data?.code;
+            throw err;
+        }
+
+        await fetchData();
+        return data;
     };
 
     const getHouseBookings = (houseId) => {
@@ -458,6 +642,14 @@ export const AppProvider = ({ children }) => {
                 updateHouseSettings,
                 deleteBulkCalendarSettings,
                 deleteCalendarSetting,
+                pricingSeasons,
+                pricingSpecialPeriods,
+                createPricingSeason,
+                updatePricingSeason,
+                deletePricingSeason,
+                createPricingSpecialPeriod,
+                updatePricingSpecialPeriod,
+                deletePricingSpecialPeriod,
                 isSettingsAuthorized,
                 setIsSettingsAuthorized
             }}
