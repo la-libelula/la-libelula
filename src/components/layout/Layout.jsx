@@ -1,4 +1,4 @@
-﻿import React, { useState } from 'react';
+import React, { useState } from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
 import { LayoutDashboard, CalendarDays, ReceiptEuro, BarChart3, Home, Clock, Menu, X as CloseIcon, LogOut, User, ShieldCheck, HelpCircle, Bell, BellOff, Link as LinkIcon, CheckCircle2 } from 'lucide-react';
 import HelpModal from '../ui/HelpModal.jsx';
@@ -40,7 +40,8 @@ const Layout = () => {
         { to: '/expenses', icon: ReceiptEuro, label: 'Gastos' },
         { to: '/stats', icon: BarChart3, label: 'Stats' },
         { to: '/history', icon: Clock, label: 'Historial' },
-          { to: '/settings', icon: ShieldCheck, label: 'Precios' },
+          { to: '/alarms', icon: Bell, label: 'Alarmas' },
+        { to: '/settings', icon: ShieldCheck, label: 'Precios' },
     ];
 
     return (

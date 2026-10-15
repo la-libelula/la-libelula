@@ -6,6 +6,7 @@ import Expenses from './pages/Expenses';
 import Stats from './pages/Stats';
 import History from './pages/History';
 import Settings from './pages/Settings';
+import Alarms from './pages/Alarms';
 import Login from './pages/Login';
 import ResetPassword from './pages/ResetPassword';
 import PrivateRoute from './components/auth/PrivateRoute';
@@ -21,6 +22,7 @@ function App() {
         <Route path="expenses" element={<Expenses />} />
         <Route path="stats" element={<Stats />} />
         <Route path="history" element={<History />} />
+        <Route path="alarms" element={<Alarms />} />
         <Route path="settings" element={<Settings />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
