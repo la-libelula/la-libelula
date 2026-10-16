@@ -767,23 +767,24 @@ const handleFetchPreview = async () => {
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
                     <button 
                       type="button"
-                      disabled={true}
-                      title="La escritura de reconciliación en base de datos está pausada hasta consolidar el esquema en producción."
+                      onClick={handleApplyReconcile}
+                      disabled={applyLoading || reconcileLoading}
+                      title="Sincronizar y aplicar en firme los avisos pendientes en la base de datos."
                       style={{
                         padding: '0.5rem 1rem',
-                        backgroundColor: '#94a3b8',
+                        backgroundColor: (applyLoading || reconcileLoading) ? '#94a3b8' : '#059669',
                         color: 'white',
                         border: 'none',
                         borderRadius: '8px',
                         fontWeight: '600',
-                        cursor: 'not-allowed',
-                        opacity: 0.65
+                        cursor: (applyLoading || reconcileLoading) ? 'not-allowed' : 'pointer',
+                        opacity: (applyLoading || reconcileLoading) ? 0.7 : 1
                       }}
                     >
-                      Aplicar reconciliación (Deshabilitado)
+                      {applyLoading ? 'Aplicando...' : 'Aplicar reconciliación'}
                     </button>
-                    <span style={{ fontSize: '0.75rem', color: '#64748b' }}>
-                      Modo solo lectura: simulación de reconciliación 100% activa.
+                    <span style={{ fontSize: '0.75rem', color: '#059669' }}>
+                      Sincronización en base de datos habilitada y protegida.
                     </span>
                   </div>
                 )}

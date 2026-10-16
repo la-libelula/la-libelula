@@ -1,5 +1,6 @@
 import { verifyGlobalAuth } from '../../lib/server/globalAuth.js';
 import { getSupabaseBackendClient } from '../../lib/server/supabaseAdmin.js';
+import { executeReconciliation } from '../../lib/server/alarmReconciliation.js';
 
 const VALID_HOUSES = new Set(['gredos', 'valles']);
 const VALID_ALARM_TYPES = new Set(['heating', 'fridge', 'hot_water', 'outdoor_light']);
@@ -206,10 +207,28 @@ export default async function handler(req, res, testDeps = {}) {
         return res.status(404).json({ ok: false, error: 'No se encontró el registro para actualizar.' });
       }
 
-      return res.status(200).json({
-        ok: true,
-        setting: updated[0]
-      });
+      // 3. Reconciliación inmediata de avisos para la casa afectada
+      try {
+        const reconcileFn = testDeps?.executeReconciliation || executeReconciliation;
+        const reconcileRes = await reconcileFn({
+          supabase,
+          houseId: existingSetting.house_id
+        });
+
+        return res.status(200).json({
+          ok: true,
+          setting: updated[0],
+          reconciliation: reconcileRes?.summary || null
+        });
+      } catch (recErr) {
+        console.error('[alarms/settings] Error en reconciliación automática tras guardar:', recErr?.message);
+        return res.status(500).json({
+          ok: false,
+          warning: 'Configuración guardada, pero la sincronización de avisos en la base de datos falló.',
+          error: `Error al sincronizar avisos de alarma: ${recErr?.message || 'Fallo de reconciliación'}`,
+          setting: updated[0]
+        });
+      }
     } catch (err) {
       console.error('[alarms/settings] Error inesperado en PATCH:', err?.message);
       return res.status(500).json({ ok: false, error: 'Error interno al procesar la actualización.' });
