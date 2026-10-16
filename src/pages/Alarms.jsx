@@ -313,7 +313,8 @@ const handleFetchPreview = async () => {
 
   const handleSave = async (id) => {
     const draft = drafts[id];
-    if (!draft) return;
+    const setting = settings.find(s => s.id === id);
+    if (!draft || !setting) return;
     
     setIsSaving(prev => ({ ...prev, [id]: true }));
     setSaveError(prev => ({ ...prev, [id]: null }));
@@ -328,6 +329,8 @@ const handleFetchPreview = async () => {
         },
         body: JSON.stringify({
           id: id,
+          house_id: setting.house_id,
+          alarm_type: setting.alarm_type,
           is_enabled: draft.is_enabled,
           days_before: parseInt(draft.days_before, 10),
           alarm_time: draft.alarm_time
@@ -417,10 +420,10 @@ const handleFetchPreview = async () => {
             </div>
           )}
 
-          <div style={{ padding: '0.85rem 1.25rem', backgroundColor: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '10px', color: '#1e40af', fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0.5rem' }}>
-            <AlertCircle size={20} style={{ flexShrink: 0 }} />
+          <div style={{ padding: '0.85rem 1.25rem', backgroundColor: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: '10px', color: '#166534', fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0.5rem' }}>
+            <CheckCircle2 size={20} style={{ flexShrink: 0, color: '#16a34a' }} />
             <span>
-              <strong>Modo de solo lectura seguro:</strong> La edición y guardado de reglas de alarmas están deshabilitados en esta release para proteger las configuraciones de producción. Las simulaciones y previsualizaciones están 100% operativas.
+              <strong>Gestión de Alarmas activa:</strong> Configuración individual de activación, días de antelación y hora de aviso para Gredos y Valles. Los cambios guardados se aplican directamente al motor de avisos automáticos.
             </span>
           </div>
 
@@ -455,7 +458,8 @@ const handleFetchPreview = async () => {
                           type="checkbox" 
                           checked={draft.is_enabled} 
                           onChange={(e) => handleDraftChange(setting.id, 'is_enabled', e.target.checked)}
-                          disabled={true} style={{ width: '1.2rem', height: '1.2rem', cursor: 'not-allowed', opacity: 0.7 }}
+                          disabled={saving} 
+                          style={{ width: '1.2rem', height: '1.2rem', cursor: saving ? 'not-allowed' : 'pointer' }}
                         />
                       </div>
                       
@@ -463,7 +467,8 @@ const handleFetchPreview = async () => {
                         <select 
                           value={draft.days_before} 
                           onChange={(e) => handleDraftChange(setting.id, 'days_before', e.target.value)}
-                          disabled={true} style={{ padding: '0.4rem', borderRadius: '6px', border: '1px solid var(--color-border)', width: '100%', maxWidth: '120px', cursor: 'not-allowed', opacity: 0.7 }}
+                          disabled={saving} 
+                          style={{ padding: '0.4rem', borderRadius: '6px', border: '1px solid var(--color-border)', width: '100%', maxWidth: '120px', cursor: saving ? 'not-allowed' : 'pointer' }}
                         >
                           {[0, 1, 2, 3, 4, 5, 6, 7].map(d => (
                             <option key={d} value={d}>{d === 0 ? 'Mismo día' : d + (d > 1 ? ' días antes' : ' día antes')}</option>
@@ -476,35 +481,42 @@ const handleFetchPreview = async () => {
                           type="time" 
                           value={draft.alarm_time}
                           onChange={(e) => handleDraftChange(setting.id, 'alarm_time', e.target.value)}
-                          disabled={true} style={{ padding: '0.4rem', borderRadius: '6px', border: '1px solid var(--color-border)', width: '100%', maxWidth: '120px', cursor: 'not-allowed', opacity: 0.7 }}
+                          disabled={saving} 
+                          style={{ padding: '0.4rem', borderRadius: '6px', border: '1px solid var(--color-border)', width: '100%', maxWidth: '120px', cursor: saving ? 'not-allowed' : 'pointer' }}
                         />
                       </div>
                       
                       <div className="alarms-action-col">
                         <button
                           type="button"
-                          disabled={true}
-                          title="Guardado deshabilitado en esta release de prueba para proteger la configuración de producción."
+                          onClick={() => handleSave(setting.id)}
+                          disabled={!changed || saving}
+                          title={changed ? "Guardar cambios en esta regla de alarma" : "No hay cambios pendientes"}
                           style={{
                             padding: '0.5rem 1rem',
-                            backgroundColor: '#e2e8f0',
-                            color: '#94a3b8',
+                            backgroundColor: saving ? '#93c5fd' : (sSuccess ? '#16a34a' : (changed ? 'var(--color-primary, #0284c7)' : '#f1f5f9')),
+                            color: (saving || sSuccess || changed) ? 'white' : '#94a3b8',
                             border: 'none',
                             borderRadius: '8px',
                             fontWeight: '600',
-                            cursor: 'not-allowed',
+                            cursor: (changed && !saving) ? 'pointer' : 'not-allowed',
                             transition: 'all 0.2s',
                             width: 'fit-content',
-                            opacity: 0.7
+                            opacity: ((changed && !saving) || sSuccess) ? 1 : 0.8
                           }}
                         >
-                          Guardar (Deshabilitado)
+                          {saving ? 'Guardando...' : (sSuccess ? '¡Guardado!' : 'Guardar')}
                         </button>
                       </div>
                     </div>
                     {sError && (
                       <div style={{ color: '#991b1b', fontSize: '0.85rem', marginTop: '0.5rem' }}>
                         Error: {sError}
+                      </div>
+                    )}
+                    {sSuccess && (
+                      <div style={{ color: '#166534', fontSize: '0.85rem', marginTop: '0.5rem', fontWeight: 500 }}>
+                        Configuración guardada correctamente.
                       </div>
                     )}
                   </div>
