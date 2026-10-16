@@ -141,11 +141,12 @@ export default async function handler(req, res, testDeps = {}) {
   const checkAuth = testDeps?.verifyGlobalAuth || verifyGlobalAuth;
   const getSupabase = testDeps?.getSupabaseBackendClient || getSupabaseBackendClient;
 
-  // Evaluación de entorno y capacidades del servidor (FASE P7-E5A.7B)
+  // Evaluación de capacidades del servidor (FASE P7-E5A.12B: Producción y Preview)
+  // Las operaciones de modificación están permitidas para administradores autorizados.
+  // Soporta desactivación opcional de emergencia si DISABLE_PACKAGE_SUPPLEMENT_WRITES === 'true'.
   const env = testDeps?.env || process.env;
-  const isPreviewEnv = env.VERCEL_ENV === 'preview';
-  const isWriteFlagEnabled = env.ENABLE_PACKAGE_SUPPLEMENT_WRITES === 'true';
-  const writesAllowed = isPreviewEnv && isWriteFlagEnabled;
+  const isKillSwitchActive = env.DISABLE_PACKAGE_SUPPLEMENT_WRITES === 'true';
+  const writesAllowed = !isKillSwitchActive;
 
   if (typeof res?.setHeader === 'function') {
     res.setHeader('Access-Control-Expose-Headers', 'X-Package-Supplements-Writes');
@@ -173,10 +174,8 @@ export default async function handler(req, res, testDeps = {}) {
         writes_enabled: writesAllowed,
         environment: env.VERCEL_ENV || 'development',
         reason: writesAllowed
-          ? 'Entorno Preview con salvaguarda de escritura habilitada.'
-          : (isPreviewEnv
-              ? 'Salvaguarda de entorno desactivada en Preview (ENABLE_PACKAGE_SUPPLEMENT_WRITES != true).'
-              : 'Operaciones de escritura no permitidas fuera de Preview.')
+          ? 'Operaciones de escritura habilitadas para administradores autorizados.'
+          : 'Operaciones de escritura deshabilitadas temporalmente por interruptor de emergencia.'
       });
     }
     if (house_id && house_id !== 'gredos' && house_id !== 'valles') {
@@ -218,15 +217,11 @@ export default async function handler(req, res, testDeps = {}) {
     return res.status(authResult?.status || 401).json({ error: authResult?.error || 'No autorizado.' });
   }
 
-  // 2.1 Barrera estricta de entorno y activación en Servidor (FASE P7-E5A.6E / P7-E5A.7B)
-  // Las escrituras se rechazan con HTTP 403 y código WRITE_OPERATIONS_DISABLED
-  // salvo que se cumplan simultáneamente:
-  // - process.env.VERCEL_ENV === 'preview'
-  // - process.env.ENABLE_PACKAGE_SUPPLEMENT_WRITES === 'true'
-  // - verifyGlobalAuth confirma un administrador autorizado (comprobado arriba)
+  // 2.1 Salvaguarda del servidor (FASE P7-E5A.12B)
+  // Las escrituras se rechazan si existe una directiva explícita de bloqueo
   if (!writesAllowed) {
     return res.status(403).json({
-      error: 'Operación bloqueada por salvaguarda de entorno: las escrituras de suplementos están deshabilitadas en el servidor.',
+      error: 'Operación bloqueada por salvaguarda de servidor: las escrituras de suplementos están deshabilitadas.',
       code: 'WRITE_OPERATIONS_DISABLED'
     });
   }
