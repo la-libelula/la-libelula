@@ -5,6 +5,39 @@ import HelpModal from '../ui/HelpModal.jsx';
 import { useApp } from '../../context/AppContext';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
+import { HOUSE_WEBS } from '../../utils/constants.js';
+
+const copyToClipboard = async (text) => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        try {
+            await navigator.clipboard.writeText(text);
+            return true;
+        } catch (err) {
+            // Continuar con fallback si el navegador deniega permisos
+        }
+    }
+    try {
+        if (typeof document !== 'undefined') {
+            const textArea = document.createElement('textarea');
+            textArea.value = text;
+            textArea.style.position = 'fixed';
+            textArea.style.top = '-9999px';
+            textArea.style.left = '-9999px';
+            textArea.style.opacity = '0';
+            textArea.setAttribute('readonly', '');
+            document.body.appendChild(textArea);
+            textArea.focus();
+            textArea.select();
+            textArea.setSelectionRange(0, text.length);
+            const successful = document.execCommand('copy');
+            document.body.removeChild(textArea);
+            if (successful) return true;
+        }
+    } catch (err) {
+        // Fallback clásico no soportado
+    }
+    return false;
+};
 
 const Layout = () => {
     const [isHelpOpen, setIsHelpOpen] = useState(false);
@@ -25,13 +58,23 @@ const Layout = () => {
     };
 
     const [copiedHouse, setCopiedHouse] = useState('');
+    const [fallbackCopyData, setFallbackCopyData] = useState(null);
 
-    const handleCopyLink = (house) => {
-        const url = `https://www.lalibeluladegredos.com/reservas/index.html?casa=${house}`;
-        navigator.clipboard.writeText(url);
-        setCopiedHouse(house === 'gredos' ? 'Gredos' : 'Valles');
-        setShowCopyToast(true);
-        setTimeout(() => setShowCopyToast(false), 2500);
+    const handleCopyLink = async (house) => {
+        const url = (HOUSE_WEBS && HOUSE_WEBS[house]) 
+            ? HOUSE_WEBS[house] 
+            : (house === 'valles' ? 'https://www.lalibeluladevalles.com' : 'https://www.lalibeluladegredos.com');
+        const houseName = house === 'valles' ? 'Valles' : 'Gredos';
+
+        const copied = await copyToClipboard(url);
+        if (copied) {
+            setCopiedHouse(houseName);
+            setShowCopyToast(true);
+            setTimeout(() => setShowCopyToast(false), 2500);
+        } else {
+            // Si el navegador impide la copia automática, abrir alternativa limpia
+            setFallbackCopyData({ houseName, url });
+        }
     };
 
     const navItems = [
@@ -91,6 +134,111 @@ const Layout = () => {
                             to { opacity: 1; transform: translate(-50%, 0); }
                         }
                     `}</style>
+                </div>
+            )}
+
+            
+            {/* Fallback Copia Manual */}
+            {fallbackCopyData && (
+                <div 
+                    style={{
+                        position: 'fixed',
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        backgroundColor: 'rgba(0,0,0,0.6)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        zIndex: 3000,
+                        padding: '1rem',
+                        backdropFilter: 'blur(3px)'
+                    }}
+                    onClick={() => setFallbackCopyData(null)}
+                >
+                    <div 
+                        style={{
+                            backgroundColor: 'white',
+                            borderRadius: '16px',
+                            padding: '1.5rem',
+                            maxWidth: '420px',
+                            width: '100%',
+                            boxShadow: '0 20px 25px -5px rgba(0,0,0,0.2)',
+                            position: 'relative'
+                        }}
+                        onClick={(e) => e.stopPropagation()}
+                    >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+                            <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 700, color: 'var(--color-primary)' }}>
+                                Web de {fallbackCopyData.houseName}
+                            </h3>
+                            <button
+                                onClick={() => setFallbackCopyData(null)}
+                                style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#6b7280', padding: '4px' }}
+                                aria-label="Cerrar"
+                            >
+                                <CloseIcon size={20} />
+                            </button>
+                        </div>
+                        <p style={{ fontSize: '0.875rem', color: '#4b5563', margin: '0 0 1rem 0', lineHeight: 1.4 }}>
+                            Tu navegador no ha permitido copiar automáticamente al portapapeles. Puedes copiar el enlace o abrir la web directamente:
+                        </p>
+                        <div style={{ display: 'flex', gap: '8px', marginBottom: '1.25rem' }}>
+                            <input
+                                type="text"
+                                readOnly
+                                value={fallbackCopyData.url}
+                                onFocus={(e) => e.target.select()}
+                                style={{
+                                    flex: 1,
+                                    padding: '0.6rem 0.75rem',
+                                    fontSize: '0.85rem',
+                                    border: '1px solid #d1d5db',
+                                    borderRadius: '8px',
+                                    outline: 'none',
+                                    backgroundColor: '#f9fafb',
+                                    color: '#111827',
+                                    fontFamily: 'monospace'
+                                }}
+                            />
+                        </div>
+                        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                            <a
+                                href={fallbackCopyData.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                style={{
+                                    padding: '0.5rem 1rem',
+                                    fontSize: '0.85rem',
+                                    fontWeight: 600,
+                                    color: 'white',
+                                    backgroundColor: 'var(--color-primary)',
+                                    borderRadius: '8px',
+                                    textDecoration: 'none',
+                                    display: 'inline-flex',
+                                    alignItems: 'center'
+                                }}
+                            >
+                                Abrir web
+                            </a>
+                            <button
+                                onClick={() => setFallbackCopyData(null)}
+                                style={{
+                                    padding: '0.5rem 1rem',
+                                    fontSize: '0.85rem',
+                                    fontWeight: 600,
+                                    color: '#374151',
+                                    backgroundColor: '#e5e7eb',
+                                    border: 'none',
+                                    borderRadius: '8px',
+                                    cursor: 'pointer'
+                                }}
+                            >
+                                Cerrar
+                            </button>
+                        </div>
+                    </div>
                 </div>
             )}
 

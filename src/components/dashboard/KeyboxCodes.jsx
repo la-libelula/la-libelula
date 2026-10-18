@@ -3,8 +3,8 @@ import { Eye, EyeOff, Pencil, Check, X, KeyRound } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 
 const HOUSES_CONFIG = [
-  { id: 'gredos', label: 'G', name: 'Gredos', badgeBg: '#f0fdf4', badgeBorder: '#bbf7d0', badgeColor: '#166534' },
-  { id: 'valles', label: 'V', name: 'Valles', badgeBg: '#eff6ff', badgeBorder: '#bfdbfe', badgeColor: '#1e40af' }
+  { id: 'gredos', label: 'G', name: 'Gredos', badgeBg: 'var(--color-primary, #1e3a24)', badgeBorder: 'transparent', badgeColor: '#ffffff' },
+  { id: 'valles', label: 'V', name: 'Valles', badgeBg: 'var(--color-secondary, #8b4513)', badgeBorder: 'transparent', badgeColor: '#ffffff' }
 ];
 
 export default function KeyboxCodes() {
@@ -204,13 +204,14 @@ export default function KeyboxCodes() {
           display: inline-flex;
           align-items: center;
           justify-content: center;
-          width: 22px;
-          height: 22px;
-          border-radius: 5px;
+          width: 20px;
+          height: 20px;
+          border-radius: 50%;
           font-weight: 700;
-          font-size: 0.8rem;
+          font-size: 0.75rem;
           user-select: none;
           flex-shrink: 0;
+          line-height: 1;
         }
         .keybox-value {
           font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
@@ -299,7 +300,6 @@ export default function KeyboxCodes() {
                 className="keybox-badge"
                 style={{
                   backgroundColor: house.badgeBg,
-                  border: `1px solid ${house.badgeBorder}`,
                   color: house.badgeColor
                 }}
               >

@@ -1,6 +1,11 @@
+export const HOUSE_WEBS = {
+  gredos: 'https://www.lalibeluladegredos.com',
+  valles: 'https://www.lalibeluladevalles.com'
+};
+
 export const HOUSES = [
-  { id: 'gredos', name: 'La Libélula de Gredos', color: 'primary' },
-  { id: 'valles', name: 'La Libélula de Valles', color: 'secondary' }
+  { id: 'gredos', name: 'La Libélula de Gredos', color: 'primary', webUrl: 'https://www.lalibeluladegredos.com' },
+  { id: 'valles', name: 'La Libélula de Valles', color: 'secondary', webUrl: 'https://www.lalibeluladevalles.com' }
 ];
 
 export const CHANNELS = [
