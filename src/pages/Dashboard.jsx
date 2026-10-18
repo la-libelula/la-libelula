@@ -5,6 +5,7 @@ import { HOUSES } from '../utils/constants';
 import { ArrowUpRight, ArrowDownRight, Wallet, Calendar, TrendingUp, X } from 'lucide-react';
 import { format, startOfYear, endOfYear, parseISO } from 'date-fns';
 import BookingForm from '../components/bookings/BookingForm';
+import KeyboxCodes from '../components/dashboard/KeyboxCodes';
 
 const Dashboard = () => {
     const { bookings, expenses, loading } = useApp();
@@ -92,8 +93,13 @@ const Dashboard = () => {
 
     return (
         <div>
-            <h2 style={{ marginBottom: '0.5rem' }}>Dashboard</h2>
-            <p style={{ color: 'var(--color-text-muted)', marginBottom: '2rem' }}>Resumen del año {currentYear}</p>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '1rem', marginBottom: '2rem' }}>
+                <div>
+                    <h2 style={{ marginBottom: '0.25rem' }}>Dashboard</h2>
+                    <p style={{ color: 'var(--color-text-muted)', margin: 0 }}>Resumen del año {currentYear}</p>
+                </div>
+                <KeyboxCodes />
+            </div>
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '1.5rem', marginBottom: '2rem' }}>
                 <StatCard
