@@ -1,8 +1,13 @@
 import { verifyGlobalAuth } from '../lib/server/globalAuth.js';
 import { getSupabaseBackendClient } from '../lib/server/supabaseAdmin.js';
+import {
+  getKeyboxEncryptionKey,
+  encryptKeyboxCode,
+  decryptKeyboxCode,
+  CODE_REGEX
+} from '../lib/server/keyboxCrypto.js';
 
 const VALID_HOUSES = new Set(['gredos', 'valles']);
-const CODE_REGEX = /^[0-9*#]{4}$/;
 const ALLOWED_PATCH_FIELDS = new Set(['house_id', 'code']);
 
 function isPlainObject(val) {
@@ -29,6 +34,7 @@ export function validateKeyboxCode(code) {
 export default async function handler(req, res, testDeps = {}) {
   const checkAuth = testDeps?.verifyGlobalAuth || verifyGlobalAuth;
   const getSupabase = testDeps?.getSupabaseBackendClient || getSupabaseBackendClient;
+  const getKey = testDeps?.getKeyboxEncryptionKey || getKeyboxEncryptionKey;
 
   if (typeof res?.setHeader === 'function') {
     res.setHeader('Access-Control-Allow-Methods', 'GET, PATCH, OPTIONS');
@@ -52,7 +58,16 @@ export default async function handler(req, res, testDeps = {}) {
     });
   }
 
-  // 2. Operación GET: Devolver códigos de ambas casas para usuario autorizado
+  // 2. Obtención segura de la clave criptográfica AES-256 (64 hex)
+  let keyBuffer;
+  try {
+    keyBuffer = getKey(testDeps?.encryptionKey);
+  } catch (err) {
+    console.error('[keybox-codes] Error de clave de cifrado:', err?.message);
+    return res.status(500).json({ ok: false, error: 'Error de configuración en el servidor.' });
+  }
+
+  // 3. Operación GET: Devolver códigos descifrados para usuario autorizado
   if (req.method === 'GET') {
     let supabase;
     try {
@@ -65,7 +80,7 @@ export default async function handler(req, res, testDeps = {}) {
     try {
       const { data, error } = await supabase
         .from('keybox_codes')
-        .select('house_id, code, updated_at')
+        .select('house_id, encrypted_code, updated_at')
         .in('house_id', ['gredos', 'valles']);
 
       if (error) {
@@ -85,8 +100,15 @@ export default async function handler(req, res, testDeps = {}) {
       if (Array.isArray(data)) {
         for (const row of data) {
           if (row.house_id === 'gredos' || row.house_id === 'valles') {
-            codes[row.house_id] = String(row.code || '');
             updated_at[row.house_id] = row.updated_at || null;
+            if (row.encrypted_code) {
+              try {
+                codes[row.house_id] = decryptKeyboxCode(row.encrypted_code, keyBuffer);
+              } catch (decErr) {
+                console.error('[keybox-codes] Error descifrando código para ' + row.house_id + ':', decErr?.message);
+                codes[row.house_id] = '';
+              }
+            }
           }
         }
       }
@@ -102,7 +124,7 @@ export default async function handler(req, res, testDeps = {}) {
     }
   }
 
-  // 3. Operación PATCH: Actualizar código de una casa específica
+  // 4. Operación PATCH: Cifrar y actualizar código de una casa específica
   if (req.method === 'PATCH') {
     const body = req.body;
     if (!isPlainObject(body)) {
@@ -117,7 +139,7 @@ export default async function handler(req, res, testDeps = {}) {
       if (!ALLOWED_PATCH_FIELDS.has(key)) {
         return res.status(400).json({
           ok: false,
-          error: `Campo no permitido en la solicitud: "${key}".`
+          error: 'Campo no permitido en la solicitud: "' + key + '".'
         });
       }
     }
@@ -141,6 +163,15 @@ export default async function handler(req, res, testDeps = {}) {
       });
     }
 
+    // Cifrar código antes de persistir
+    let encrypted_code;
+    try {
+      encrypted_code = encryptKeyboxCode(code, keyBuffer);
+    } catch (encErr) {
+      console.error('[keybox-codes] Error al cifrar código:', encErr?.message);
+      return res.status(500).json({ ok: false, error: 'Error al procesar el cifrado del código.' });
+    }
+
     let supabase;
     try {
       supabase = getSupabase();
@@ -158,7 +189,7 @@ export default async function handler(req, res, testDeps = {}) {
         .upsert(
           {
             house_id,
-            code: String(code),
+            encrypted_code,
             updated_at: nowIso,
             updated_by: userId
           },
