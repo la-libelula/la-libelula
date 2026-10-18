@@ -182,10 +182,17 @@ export default function KeyboxCodes() {
         }
         /* Móvil: disposición vertical (G arriba, V debajo) a la derecha */
         @media (max-width: 640px) {
+          .keybox-wrapper {
+            margin-left: auto;
+          }
           .keybox-container {
             flex-direction: column;
             align-items: flex-end;
             gap: 0.4rem;
+          }
+          /* Ocultar totalmente el valor en móvil cuando el código está oculto, sin reservar espacio */
+          .keybox-value.keybox-value-hidden {
+            display: none;
           }
         }
         .keybox-card {
@@ -350,7 +357,7 @@ export default function KeyboxCodes() {
               ) : (
                 /* Modo Visualización Protegida */
                 <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                  <span className="keybox-value">
+                  <span className={`keybox-value ${!isShown ? 'keybox-value-hidden' : ''}`}>
                     {loading ? '••••' : (isShown ? (rawCode || '----') : '••••')}
                   </span>
 
