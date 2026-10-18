@@ -12,6 +12,7 @@ export function createCronSendHandler({
   reconcileHorizonDays = 365
 } = {}) {
   return async function handler(req, res) {
+    const handlerStartTime = Date.now();
     if (req.method !== 'GET') {
       return res.status(405).json({ ok: false, error: 'Método no permitido. Utilizar GET.' });
     }
@@ -58,7 +59,7 @@ export function createCronSendHandler({
     let depositRemindersSummary = null;
     let depositRemindersWarning = null;
     try {
-      const remResult = await runDepositReminders({ supabase });
+      const remResult = await runDepositReminders({ supabase, startTime: handlerStartTime });
       depositRemindersSummary = remResult || null;
     } catch (remErr) {
       depositRemindersWarning = `Recordatorios Bizum omitidos por error: ${remErr?.message || 'Error desconocido'}`;
