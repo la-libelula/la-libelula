@@ -66,6 +66,8 @@ export default async function handler(req, res, testDeps = {}) {
       summary: {
         created_requested: result.summary.toCreate,
         created_count: result.summary.createdCount,
+        reactivated_requested: result.summary.toReactivate || 0,
+        reactivated_count: result.summary.reactivatedCount || 0,
         obsoleted_requested: result.summary.toObsolete,
         obsoleted_count: result.summary.obsoletedCount,
         unchanged: result.summary.unchanged,

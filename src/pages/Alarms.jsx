@@ -120,7 +120,8 @@ const Alarms = () => {
         throw new Error(data.error || 'No se pudo aplicar la reconciliación');
       }
       
-      const msg = `Reconciliación aplicada correctamente. Creados solicitados: ${data.summary.created_requested} | Obsoletos solicitados: ${data.summary.obsoleted_requested} | Sin cambios: ${data.summary.unchanged} | Pasados no creados: ${data.summary.skipped_past}`;
+      const reactivatedPart = data.summary.reactivated_requested ? ` | Reactivados: ${data.summary.reactivated_requested}` : '';
+      const msg = `Reconciliación aplicada correctamente. Creados solicitados: ${data.summary.created_requested} | Obsoletos solicitados: ${data.summary.obsoleted_requested}${reactivatedPart} | Sin cambios: ${data.summary.unchanged} | Pasados no creados: ${data.summary.skipped_past}`;
       setApplySuccessMessage(msg);
 
       // Refresh data
