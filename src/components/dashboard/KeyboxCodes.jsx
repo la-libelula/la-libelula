@@ -40,7 +40,7 @@ export default function KeyboxCodes() {
       }
       try {
         setLoading(true);
-        const res = await fetch('/api/keybox-codes', {
+        const res = await fetch('/api/auth/check?action=keybox', {
           headers: {
             'Authorization': 'Bearer ' + session.access_token
           }
@@ -117,7 +117,7 @@ export default function KeyboxCodes() {
     setError(null);
 
     try {
-      const res = await fetch('/api/keybox-codes', {
+      const res = await fetch('/api/auth/check?action=keybox', {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
