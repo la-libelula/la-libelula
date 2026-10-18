@@ -2,11 +2,13 @@ import { verifyCronAuth } from '../../lib/server/cronAuth.js';
 import { getSupabaseBackendClient } from '../../lib/server/supabaseAdmin.js';
 import { processNextAlarmGroup } from '../../lib/server/alarmSender.js';
 import { executeReconciliation } from '../../lib/server/alarmReconciliation.js';
+import { processDepositReminders } from '../../lib/server/depositReminders.js';
 
 export function createCronSendHandler({
   getSupabaseClient = getSupabaseBackendClient,
   processNext = processNextAlarmGroup,
   runReconciliation = executeReconciliation,
+  runDepositReminders = processDepositReminders,
   reconcileHorizonDays = 365
 } = {}) {
   return async function handler(req, res) {
@@ -42,18 +44,44 @@ export function createCronSendHandler({
       console.warn('[cron-send]', reconciliationWarning);
     }
 
-    // 2. Procesamiento del siguiente grupo de avisos vencidos
+    // 2. Procesamiento del siguiente grupo de avisos vencidos de alarmas físicas
+    let sendResult = null;
+    let alarmError = null;
     try {
-      const sendResult = await processNext({ supabase });
-      return res.status(200).json({
-        ...sendResult,
-        auto_reconciliation: reconciliationSummary,
-        warning: reconciliationWarning || undefined
-      });
+      sendResult = await processNext({ supabase });
     } catch (err) {
-      console.error('[cron-send] Unexpected execution error:', err?.message || 'Execution failed');
-      return res.status(500).json({ ok: false, error: 'Internal Server Error' });
+      console.error('[cron-send] Unexpected alarm execution error:', err?.message || 'Execution failed');
+      alarmError = 'Internal Server Error';
     }
+
+    // 3. Procesamiento aislado de recordatorios de anticipo Bizum (24 horas)
+    let depositRemindersSummary = null;
+    let depositRemindersWarning = null;
+    try {
+      const remResult = await runDepositReminders({ supabase });
+      depositRemindersSummary = remResult || null;
+    } catch (remErr) {
+      depositRemindersWarning = `Recordatorios Bizum omitidos por error: ${remErr?.message || 'Error desconocido'}`;
+      console.warn('[cron-send]', depositRemindersWarning);
+    }
+
+    if (alarmError && !sendResult) {
+      return res.status(500).json({
+        ok: false,
+        error: alarmError,
+        deposit_reminders: depositRemindersSummary,
+        warning: depositRemindersWarning || undefined
+      });
+    }
+
+    const combinedWarnings = [reconciliationWarning, depositRemindersWarning].filter(Boolean).join(' | ');
+
+    return res.status(200).json({
+      ...sendResult,
+      auto_reconciliation: reconciliationSummary,
+      deposit_reminders: depositRemindersSummary,
+      warning: combinedWarnings || undefined
+    });
   };
 }
 

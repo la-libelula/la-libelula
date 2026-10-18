@@ -141,7 +141,10 @@ bookingForm.onsubmit = async (e) => {
                 
                 <p style="font-size: 1.1rem; line-height: 1.6; color: var(--on-surface-variant); font-weight: 600;">
                     Para confirmar tu reserva necesito que realices el bizum de <strong>${depositAmount}€</strong> en las próximas 24 horas.
-                </p>
+                </p>${depositAmount === 50 && policy !== 'non_refundable' ? `
+                <p style="font-size: 0.95rem; line-height: 1.5; color: var(--on-surface-variant); margin-top: 1rem;">
+                    El anticipo de 50 € es reembolsable si cancelas tu reserva con al menos 24 horas de antelación respecto a la hora de entrada prevista.
+                </p>` : ''}
             </div>
         `;
         
@@ -208,9 +211,14 @@ async function sendTelegramNotification(booking, guestName, guestPhone, policy) 
     // Extraer solo el primer nombre para un trato más cercano
     const firstName = guestName.trim().split(' ')[0];
     
+    const isStandardDeposit50 = policy !== 'non_refundable' && (Number(booking.deposit) === 50);
+    const refundClause = isStandardDeposit50
+        ? '\n\nEl anticipo de 50 € es reembolsable si cancelas tu reserva con al menos 24 horas de antelación respecto a la hora de entrada prevista.'
+        : '';
+
     const waText = `🎉 ¡Muchas gracias ${firstName} por tu reserva en ${houseName} del ${dateRange}!
 
-Soy Mayte, propietaria de la casa. Para confirmar tu reserva necesito que realices el bizum de ${booking.deposit}€ en las próximas 24 horas. Si no, la reserva no será confirmada.
+Soy Mayte, propietaria de la casa. Para confirmar tu reserva necesito que realices el bizum de ${booking.deposit}€ en las próximas 24 horas. Si no, la reserva no será confirmada.${refundClause}
 
 Cuando se aproxime la fecha de llegada, te escribiré para darte información de la casa y zona. Hasta entonces, si tienes alguna pregunta, no dudes en contactarme.
 
