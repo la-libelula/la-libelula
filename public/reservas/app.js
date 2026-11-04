@@ -1,13 +1,94 @@
-﻿const supabaseUrl = 'https://bclwefmdnjtrqitokmey.supabase.co';
-const supabaseKey = 'sb_publishable_lkRqb-MVD02sFLmB5ZoTrw_7wrOCYNC';
-const supabaseClient = supabase.createClient(supabaseUrl, supabaseKey);
+﻿// ============================================================================
+// CONFIGURACIÓN DETERMINISTA DE ENTORNO (FASE C12.4)
+// Coincidencias exactas de dominios autorizados.
+// Reglas estrictas de seguridad:
+// 1. Localhost / 127.0.0.1 -> Exclusivamente Supabase STAGING.
+// 2. Previews / Staging autorizados -> Supabase STAGING.
+// 3. Producción -> Exclusivamente coincidencia exacta con dominios oficiales confirmados.
+// 4. Dominios desconocidos, no verificados o previews genéricas de Vercel ->
+//    Bloqueo total por seguridad (retorna null; no conecta a ninguna BD ni permite reservar).
+// ============================================================================
+
+// Dominios locales de desarrollo (conectan exclusivamente a Supabase STAGING)
+const DEV_DOMAINS = [
+    'localhost',
+    '127.0.0.1',
+    '0.0.0.0'
+];
+
+// Dominios de pruebas y preproducción autorizados (conectan a Supabase STAGING)
+const STAGING_DOMAINS = [
+    'la-libelula-staging.vercel.app',
+    'la-libelula-dev.vercel.app'
+];
+
+// Dominios oficiales y exactos de PRODUCCIÓN (conectan a Supabase PRODUCCIÓN)
+// NOTA DE AUDITORÍA: Únicamente dominios verificados en el código y configuración oficial.
+// Dominios supuestos (como 'app.lalibelula.com') han sido retirados por no estar confirmados.
+const PROD_DOMAINS = [
+    'www.lalibeluladegredos.com',
+    'lalibeluladegredos.com',
+    'www.lalibeluladevalles.com',
+    'lalibeluladevalles.com',
+    'la-libelula.vercel.app'
+];
+
+function resolveEnvironmentConfig() {
+    const hostname = (typeof window !== 'undefined' && window.location && window.location.hostname)
+        ? window.location.hostname.toLowerCase().trim()
+        : '';
+
+    // 1. Entorno de Desarrollo Local -> Supabase STAGING
+    if (DEV_DOMAINS.includes(hostname) || hostname.endsWith('.local')) {
+        return {
+            env: 'development',
+            url: 'https://aquiykjhefvxoockgrmp.supabase.co',
+            key: 'sb_publishable_G265FZOMyuqD8NBzK-C8Ow_qsTPi7BL'
+        };
+    }
+
+    // 2. Entorno de Pruebas / Staging -> Supabase STAGING
+    // Solo si coincide exactamente con STAGING_DOMAINS o es un preview de Vercel con 'staging' o 'preview'
+    if (STAGING_DOMAINS.includes(hostname) ||
+        (hostname.endsWith('.vercel.app') && (hostname.includes('staging') || hostname.includes('preview')))) {
+        return {
+            env: 'staging',
+            url: 'https://aquiykjhefvxoockgrmp.supabase.co',
+            key: 'sb_publishable_G265FZOMyuqD8NBzK-C8Ow_qsTPi7BL'
+        };
+    }
+
+    // 3. Dominios Autorizados de Producción -> Supabase PRODUCCIÓN
+    // REGLA ESTRICTA C12.4: ÚNICAMENTE coincidencia EXACTA con PROD_DOMAINS.
+    // Prohibido usar hostname.endsWith('.vercel.app') o evaluar subcadenas para producción.
+    if (PROD_DOMAINS.includes(hostname)) {
+        return {
+            env: 'production',
+            url: 'https://bclwefmdnjtrqitokmey.supabase.co',
+            key: 'sb_publishable_lkRqb-MVD02sFLmB5ZoTrw_7wrOCYNC'
+        };
+    }
+
+    // 4. Dominio No Autorizado / Desconocido / Preview genérica -> Bloqueo Total por Seguridad
+    // Falla de forma segura: nunca conecta a producción ni a staging ante host desconocido.
+    console.error(`[SEGURIDAD C12.4] Dominio no autorizado para gestionar reservas: "${hostname}". Conexión rechazada.`);
+    return null;
+}
+
+const activeConfig = resolveEnvironmentConfig();
+const supabaseClient = (activeConfig && typeof supabase !== 'undefined' && supabase.createClient)
+    ? supabase.createClient(activeConfig.url, activeConfig.key)
+    : null;
 
 let currentHouse = 'gredos';
 let selectedStartDate = null;
 let selectedEndDate = null;
 let currentMonth = new Date();
 let bookedDates = [];
+let calendarBlocks = [];
 let calendarSettings = [];
+let availabilityError = null;
+let isAvailabilityLoading = false;
 
 // Elementos DOM
 const calendarEl = document.getElementById('calendar');
@@ -33,7 +114,7 @@ const PRICES = {
 // Cargar precios reales desde la base de datos de casas
 async function initPrices(houseId) {
     try {
-        const { data, error } = await supabase.from('houses').select('*').eq('id', houseId).single();
+        const { data, error } = await supabaseClient.from('houses').select('*').eq('id', houseId).single();
         if (data && !error) {
             PRICES.weekday = data.price_night;
             PRICES.weekly = data.price_weekly;
@@ -113,6 +194,27 @@ bookingForm.onsubmit = async (e) => {
         created_at: new Date().toISOString()
     };
 
+    // Revalidación estricta de entorno y disponibilidad previa a la inserción (Fase C12.2)
+    if (!supabaseClient) {
+        alert('Operación no permitida: este dominio no está autorizado para realizar reservas.');
+        return;
+    }
+
+    if (availabilityError) {
+        alert('No se puede enviar la reserva porque hubo un problema al verificar la disponibilidad en tiempo real. Por favor recarga la página.');
+        btnSubmit.disabled = false;
+        btnSubmit.innerText = 'RESERVAR';
+        return;
+    }
+
+    if (!isRangeAvailable(selectedStartDate, selectedEndDate)) {
+        alert('Las fechas seleccionadas ya no están disponibles (coinciden con una reserva o bloqueo). Por favor revisa el calendario.');
+        btnSubmit.disabled = false;
+        btnSubmit.innerText = 'RESERVAR';
+        await loadBookings();
+        return;
+    }
+
     try {
         const { error } = await supabaseClient.from('bookings').insert([bookingData]);
         if (error) throw error;
@@ -149,9 +251,17 @@ bookingForm.onsubmit = async (e) => {
         `;
         
     } catch (err) {
-        alert('Error al enviar la reserva: ' + err.message);
+        console.error('Error al enviar la reserva:', err);
+        let userMsg = 'Error al enviar la reserva: ' + (err.message || 'Error desconocido');
+        // Tratamiento comprensible de excepciones 23P01 de PostgreSQL (Fase C10.2 - Requisito 9)
+        if (err.code === '23P01' || err.message?.includes('23P01') || err.message?.toLowerCase().includes('bloquead')) {
+            userMsg = 'Lo sentimos, las fechas seleccionadas acaban de ser bloqueadas o reservadas y ya no están disponibles.';
+        }
+        alert(userMsg);
         btnSubmit.disabled = false;
         btnSubmit.innerText = 'RESERVAR';
+        // Recargar disponibilidad en tiempo real sin mostrar éxito falso
+        loadBookings();
     }
 };
 
@@ -258,18 +368,64 @@ Mayte: 621 035 482`;
     }
 }
 
+// Comprobación de disponibilidad continua en el intervalo [startDateStr, endDateStr) (Fase C10.2)
+function isRangeAvailable(startDateStr, endDateStr) {
+    if (!startDateStr || !endDateStr || startDateStr >= endDateStr) return false;
+    const start = new Date(startDateStr);
+    const end = new Date(endDateStr);
+    const nights = Math.ceil(Math.abs(end - start) / (1000 * 60 * 60 * 24));
+
+    for (let i = 0; i < nights; i++) {
+        let temp = new Date(start);
+        temp.setDate(temp.getDate() + i);
+        const dateStr = formatLocalDate(temp);
+
+        // 1. Comprobar si coincide con alguna reserva [check_in, check_out)
+        const isBooked = bookedDates.some(b => dateStr >= b.check_in && dateStr < b.check_out);
+        if (isBooked) return false;
+
+        // 2. Comprobar si coincide con algún bloqueo [check_in, check_out)
+        const isBlocked = calendarBlocks.some(b => dateStr >= b.check_in && dateStr < b.check_out);
+        if (isBlocked) return false;
+
+        // 3. Comprobar bloqueo manual por día en calendar_settings
+        const setting = calendarSettings.find(s => s.date === dateStr);
+        if (setting && setting.is_blocked) return false;
+    }
+    return true;
+}
+
 async function loadBookings() {
+    isAvailabilityLoading = true;
+    availabilityError = null;
+
+    if (!supabaseClient) {
+        availabilityError = 'Este dominio no está autorizado para consultar disponibilidad ni realizar reservas.';
+        isAvailabilityLoading = false;
+        renderCalendar();
+        return;
+    }
+
     try {
-        const { data, error } = await supabaseClient
+        // 1. Cargar reservas existentes para la casa activa
+        const { data: bData, error: bError } = await supabaseClient
             .from('bookings')
             .select('check_in, check_out')
             .eq('house_id', currentHouse);
             
-        if (error) throw error;
+        if (bError) throw bError;
+        bookedDates = bData || [];
+
+        // 2. Cargar bloqueos de calendario para la casa activa desde public_calendar_blocks (Fase C10.2)
+        const { data: cbData, error: cbError } = await supabaseClient
+            .from('public_calendar_blocks')
+            .select('id, house_id, check_in, check_out')
+            .eq('house_id', currentHouse);
+
+        if (cbError) throw cbError;
+        calendarBlocks = cbData || [];
         
-        bookedDates = data || [];
-        
-        // Cargar también los ajustes dinámicos
+        // 3. Cargar ajustes dinámicos de calendar_settings
         const { data: sData, error: sError } = await supabaseClient
             .from('calendar_settings')
             .select('*')
@@ -277,12 +433,18 @@ async function loadBookings() {
         
         if (!sError) calendarSettings = sData || [];
         
-        // Cargar precios dinámicos antes de renderizar
+        // 4. Cargar precios dinámicos de la casa
         await initPrices(currentHouse);
         
-        renderCalendar();
+        availabilityError = null;
     } catch (err) {
-        console.error('Error loading bookings:', err);
+        console.error('Error cargando disponibilidad y reservas:', err);
+        availabilityError = err.message || 'Error al consultar disponibilidad';
+        bookedDates = [];
+        calendarBlocks = [];
+    } finally {
+        isAvailabilityLoading = false;
+        renderCalendar();
     }
 }
 
@@ -293,12 +455,6 @@ function renderCalendar() {
     
     monthTitle.innerText = new Intl.DateTimeFormat('es-ES', { month: 'long', year: 'numeric' }).format(currentMonth);
 
-    const firstDay = new Date(year, month, 1).getDay();
-    const daysInMonth = new Date(year, month + 1, 0).getDate();
-    
-    // Ajustar primer día (Lunes = 0)
-    let startOffset = firstDay === 0 ? 6 : firstDay - 1;
-
     // Cabecera días
     ['L', 'M', 'X', 'J', 'V', 'S', 'D'].forEach(d => {
         const el = document.createElement('div');
@@ -308,6 +464,28 @@ function renderCalendar() {
         el.innerText = d;
         calendarEl.appendChild(el);
     });
+
+    // Si hubo error de disponibilidad, no mostrar falsamente fechas libres (Fase C10.2 - Requisito 8)
+    if (availabilityError) {
+        const errEl = document.createElement('div');
+        errEl.style.gridColumn = 'span 7';
+        errEl.style.padding = '1.5rem 1rem';
+        errEl.style.textAlign = 'center';
+        errEl.style.color = '#ef4444';
+        errEl.style.fontWeight = '600';
+        errEl.style.backgroundColor = 'rgba(239, 68, 68, 0.08)';
+        errEl.style.borderRadius = 'var(--radius-md)';
+        errEl.style.margin = '1rem 0';
+        errEl.innerText = '⚠️ No se pudo verificar la disponibilidad en tiempo real. Por favor, recarga la página.';
+        calendarEl.appendChild(errEl);
+        return;
+    }
+
+    const firstDay = new Date(year, month, 1).getDay();
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+
+    // Ajustar primer día (Lunes = 0)
+    let startOffset = firstDay === 0 ? 6 : firstDay - 1;
 
     // Celdas vacías
     for (let i = 0; i < startOffset; i++) {
@@ -325,21 +503,27 @@ function renderCalendar() {
         dayEl.className = 'calendar-day';
         dayEl.innerText = day;
 
-        // Verificar si está ocupado
+        // 1. Verificar si está reservado [check_in, check_out)
         const isBooked = bookedDates.some(b => {
+            return dateStr >= b.check_in && dateStr < b.check_out;
+        });
+
+        // 2. Verificar si está bloqueado por calendar_blocks [check_in, check_out)
+        const isBlocked = calendarBlocks.some(b => {
             return dateStr >= b.check_in && dateStr < b.check_out;
         });
 
         const isPast = date < today;
         const isTooFar = date >= MAX_BOOKING_DATE;
 
-        // Verificar bloqueo manual del dueño
+        // 3. Verificar bloqueo manual por día en calendar_settings
         const manualSetting = calendarSettings.find(s => s.date === dateStr);
         const isManuallyBlocked = manualSetting && manualSetting.is_blocked;
 
-        if (isBooked || isPast || isTooFar || isManuallyBlocked) {
+        if (isBooked || isBlocked || isPast || isTooFar || isManuallyBlocked) {
             dayEl.classList.add('disabled');
             if (isBooked) dayEl.classList.add('booked');
+            if (isBlocked) dayEl.classList.add('manual-blocked');
             if (isPast) dayEl.classList.add('past');
             if (isManuallyBlocked) dayEl.classList.add('manual-blocked');
         } else {
@@ -358,14 +542,30 @@ function renderCalendar() {
 }
 
 function selectDate(dateStr) {
+    if (availabilityError) {
+        alert('No se puede seleccionar fechas porque no se pudo verificar la disponibilidad en tiempo real. Por favor recarga la página.');
+        return;
+    }
+
     if (!selectedStartDate || (selectedStartDate && selectedEndDate)) {
         selectedStartDate = dateStr;
         selectedEndDate = null;
     } else {
         if (dateStr < selectedStartDate) {
             selectedStartDate = dateStr;
+            selectedEndDate = null;
+        } else if (dateStr === selectedStartDate) {
+            selectedStartDate = dateStr;
+            selectedEndDate = null;
         } else {
-            selectedEndDate = dateStr;
+            // Impedir seleccionar una estancia que incluya cualquier noche bloqueada o reservada (Fase C10.2 - Requisito 5)
+            if (!isRangeAvailable(selectedStartDate, dateStr)) {
+                alert('El intervalo seleccionado incluye noches ocupadas o bloqueadas. Por favor selecciona un periodo continuo libre.');
+                selectedStartDate = dateStr;
+                selectedEndDate = null;
+            } else {
+                selectedEndDate = dateStr;
+            }
         }
     }
     

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { supabase } from '../lib/supabase';
 
 const AuthContext = createContext();
@@ -7,23 +7,38 @@ export const AuthProvider = ({ children }) => {
     const [user, setUser] = useState(null);
     const [session, setSession] = useState(null);
     const [loading, setLoading] = useState(true);
+    const [authorizedAdminToken, setAuthorizedAdminToken] = useState(null);
+    const adminAuthorized = Boolean(
+        session?.access_token &&
+        authorizedAdminToken === session.access_token
+    );
+    const sessionUserIdRef = useRef(null);
 
     useEffect(() => {
+        let active = true;
+        let authEventReceived = false;
         console.log("AuthContext: Starting effect");
         // Check active sessions and sets the user
         const setData = async () => {
             try {
                 console.log("AuthContext: Fetching session...");
                 const { data, error } = await supabase.auth.getSession();
+                if (!active || authEventReceived) return;
                 if (error) throw error;
                 const session = data?.session;
+                setAuthorizedAdminToken(null);
+                sessionUserIdRef.current = session?.user?.id || null;
                 setSession(session);
                 setUser(session?.user || null);
                 console.log("AuthContext: Session loaded", !!session);
             } catch (err) {
-                console.error("AuthContext: Error in setData", err);
+                if (active && !authEventReceived) {
+                    console.error("AuthContext: Error in setData", err);
+                }
             } finally {
-                setLoading(false);
+                if (active && !authEventReceived) {
+                    setLoading(false);
+                }
             }
         };
 
@@ -31,7 +46,14 @@ export const AuthProvider = ({ children }) => {
 
         // Listen for changes on auth state
         const { data } = supabase.auth.onAuthStateChange((_event, session) => {
+            if (!active) return;
+            authEventReceived = true;
             console.log("AuthContext: Auth state change event:", _event);
+            const nextUserId = session?.user?.id || null;
+            if (_event !== 'TOKEN_REFRESHED' || !nextUserId || sessionUserIdRef.current !== nextUserId) {
+                setAuthorizedAdminToken(null);
+            }
+            sessionUserIdRef.current = nextUserId;
             setSession(session);
             setUser(session?.user || null);
             setLoading(false);
@@ -40,6 +62,7 @@ export const AuthProvider = ({ children }) => {
         const subscription = data?.subscription;
 
         return () => {
+            active = false;
             subscription?.unsubscribe();
         };
     }, []);
@@ -83,6 +106,9 @@ export const AuthProvider = ({ children }) => {
                 user,
                 session,
                 loading,
+                adminAuthorized,
+                authorizedAdminToken,
+                setAuthorizedAdminToken,
                 signUp,
                 signIn,
                 signOut,

@@ -1,45 +1,158 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { supabase } from '../lib/supabase';
 import { db_viajeros } from '../lib/firebase_viajeros';
 import { collection, addDoc } from 'firebase/firestore';
 import { HOUSES, CHANNELS } from '../utils/constants';
+import { useAuth } from './AuthContext';
 
 const AppContext = createContext();
 
 export const AppProvider = ({ children }) => {
+    const { session, adminAuthorized } = useAuth();
+    const activeToken = adminAuthorized ? session?.access_token : null;
     const [bookings, setBookings] = useState([]);
     const [expenses, setExpenses] = useState([]);
+    const [expensesError, setExpensesError] = useState(null);
     const [calendarSettings, setCalendarSettings] = useState([]);
     const [pricingSeasons, setPricingSeasons] = useState([]);
     const [pricingSpecialPeriods, setPricingSpecialPeriods] = useState([]);
     const [houses, setHouses] = useState(HOUSES); // Iniciar con los nombres por defecto
     const [loading, setLoading] = useState(true);
     const [isSettingsAuthorized, setIsSettingsAuthorized] = useState(false);
+    const [calendarBlocks, setCalendarBlocks] = useState([]);
+    const [calendarBlocksLoading, setCalendarBlocksLoading] = useState(true);
+    const [calendarBlocksError, setCalendarBlocksError] = useState(null);
+
+    const fetchRequestIdRef = useRef(0);
+    const blocksRequestIdRef = useRef(0);
+    const authorizedTokenRef = useRef(null);
+    authorizedTokenRef.current = activeToken;
+
+    const sessionRef = useRef(session);
+    sessionRef.current = session;
+
+    // Lectura de fechas bloqueadas: consulta calendar_blocks con motivo para administradores autenticados,
+    // con guarda preventiva que impide consultas degradadas y respuestas obsoletas (Fase C21.220-A23.60).
+    const fetchCalendarBlocks = useCallback(async () => {
+        const currentRequestId = ++blocksRequestIdRef.current;
+        const requestToken = authorizedTokenRef.current;
+        const currentSession = sessionRef.current;
+
+        // Comprobación estricta de sesión Supabase Auth y autorización de panel
+        const hasSupabaseSession = Boolean(currentSession?.access_token && currentSession?.user?.id);
+        const isAdminSession = Boolean(requestToken && hasSupabaseSession);
+        const requestUserId = currentSession?.user?.id || null;
+        const requestSessionToken = currentSession?.access_token || null;
+
+        // Guarda preventiva: si falta autorización administrativa en el panel,
+        // conservar el estado de espera para impedir reservas a ciegas antes de completar la autorización.
+        if (!isAdminSession) {
+            setCalendarBlocks([]);
+            setCalendarBlocksLoading(true);
+            setCalendarBlocksError('Autorizacion administrativa pendiente');
+            return;
+        }
+
+        setCalendarBlocksLoading(true);
+        try {
+            // Consulta administrativa autenticada a calendar_blocks (incluye reason)
+            const { data: cbData, error: cbError } = await supabase
+                .from('calendar_blocks')
+                .select('id, house_id, check_in, check_out, reason')
+                .order('check_in', { ascending: true });
+
+            // Protección contra respuestas obsoletas: descartar si cambió solicitud, token o sesión Supabase
+            const isStale = (
+                currentRequestId !== blocksRequestIdRef.current ||
+                authorizedTokenRef.current !== requestToken ||
+                sessionRef.current?.user?.id !== requestUserId ||
+                sessionRef.current?.access_token !== requestSessionToken
+            );
+            if (isStale) return;
+
+            if (cbError) {
+                setCalendarBlocksError(cbError.message || 'Error al consultar fechas bloqueadas');
+                setCalendarBlocks([]);
+            } else {
+                setCalendarBlocks(cbData || []);
+                setCalendarBlocksError(null);
+            }
+        } catch (cbCatchErr) {
+            const isStale = (
+                currentRequestId !== blocksRequestIdRef.current ||
+                authorizedTokenRef.current !== requestToken ||
+                sessionRef.current?.user?.id !== requestUserId ||
+                sessionRef.current?.access_token !== requestSessionToken
+            );
+            if (isStale) return;
+            setCalendarBlocksError(cbCatchErr?.message || 'Error de red al consultar fechas bloqueadas');
+            setCalendarBlocks([]);
+        } finally {
+            const isLatest = (
+                currentRequestId === blocksRequestIdRef.current &&
+                authorizedTokenRef.current === requestToken &&
+                sessionRef.current?.user?.id === requestUserId &&
+                sessionRef.current?.access_token === requestSessionToken
+            );
+            if (isLatest) {
+                setCalendarBlocksLoading(false);
+            }
+        }
+    }, []);
 
     const fetchData = useCallback(async () => {
+        const currentRequestId = ++fetchRequestIdRef.current;
+        const requestToken = authorizedTokenRef.current;
+        if (!requestToken) return;
+        const fetchBlocksPromise = fetchCalendarBlocks();
+
         try {
             setLoading(true);
             const { data: bData, error: bError } = await supabase.from('bookings').select('*').order('check_in', { ascending: false });
+            if (currentRequestId !== fetchRequestIdRef.current || authorizedTokenRef.current !== requestToken) return;
             const { data: eData, error: eError } = await supabase.from('expenses').select('*').order('date', { ascending: false });
+            if (currentRequestId !== fetchRequestIdRef.current || authorizedTokenRef.current !== requestToken) return;
 
             if (bError) throw bError;
-            if (eError) throw eError;
+            if (eError) {
+                // Distinguir entre ausencia de tabla en entornos de prueba (404 / PGRST204)
+                // y un fallo real de conexión o permisos en producción.
+                const isTableMissing = eError.code === 'PGRST204' ||
+                                       eError.code === '42P01' ||
+                                       eError.message?.toLowerCase().includes('could not find the table') ||
+                                       eError.message?.toLowerCase().includes('does not exist');
+
+                if (isTableMissing) {
+                    console.warn('Tabla expenses no configurada en este entorno:', eError.message);
+                    setExpensesError(null);
+                } else {
+                    console.error('Error al cargar gastos desde la base de datos:', eError);
+                    setExpensesError(eError.message || 'Error al consultar gastos');
+                }
+                setExpenses([]);
+            } else {
+                setExpenses(eData || []);
+                setExpensesError(null);
+            }
 
             setBookings(bData || []);
-            setExpenses(eData || []);
 
             const { data: sData, error: sError } = await supabase.from('calendar_settings').select('*');
+            if (currentRequestId !== fetchRequestIdRef.current || authorizedTokenRef.current !== requestToken) return;
             if (!sError) setCalendarSettings(sData || []);
 
             const { data: psData, error: psError } = await supabase.from('pricing_seasons').select('*').order('start_date', { ascending: true });
+            if (currentRequestId !== fetchRequestIdRef.current || authorizedTokenRef.current !== requestToken) return;
             if (!psError) setPricingSeasons(psData || []);
             else console.error('Error fetching pricing_seasons:', psError);
 
             const { data: pspData, error: pspError } = await supabase.from('pricing_special_periods').select('*').order('start_date', { ascending: true });
+            if (currentRequestId !== fetchRequestIdRef.current || authorizedTokenRef.current !== requestToken) return;
             if (!pspError) setPricingSpecialPeriods(pspData || []);
             else console.error('Error fetching pricing_special_periods:', pspError);
 
             const { data: hData, error: hError } = await supabase.from('houses').select('*');
+            if (currentRequestId !== fetchRequestIdRef.current || authorizedTokenRef.current !== requestToken) return;
             if (!hError && hData && hData.length > 0) {
                 // Combinar datos de DB (precios) con metadatos de UI (colores)
                 const mergedHouses = hData.map(dbHouse => {
@@ -59,13 +172,15 @@ export const AppProvider = ({ children }) => {
 
                 if ((localBookings.length > 0 && (!bData || bData.length === 0)) ||
                     (localExpenses.length > 0 && (!eData || eData.length === 0))) {
-                    await migrateData(localBookings, localExpenses);
+                    // C21.218-A21: migracion automatica desactivada por seguridad.
                 }
             }
         } catch (error) {
             console.error('Error fetching data:', error);
         } finally {
-            setLoading(false);
+            if (currentRequestId === fetchRequestIdRef.current && authorizedTokenRef.current === requestToken) {
+                setLoading(false);
+            }
         }
     }, []);
 
@@ -113,6 +228,25 @@ export const AppProvider = ({ children }) => {
     const audioContextRef = React.useRef(null);
 
     useEffect(() => {
+        ++fetchRequestIdRef.current;
+        ++blocksRequestIdRef.current;
+
+        if (!activeToken) {
+            setBookings([]);
+            setExpenses([]);
+            setExpensesError(null);
+            setCalendarSettings([]);
+            setPricingSeasons([]);
+            setPricingSpecialPeriods([]);
+            setHouses(HOUSES);
+            setCalendarBlocks([]);
+            setCalendarBlocksLoading(true);
+            setCalendarBlocksError('Autorizacion administrativa pendiente');
+            setVisualNotification(null);
+            setLoading(true);
+            return;
+        }
+
         fetchData();
 
         // Listener en tiempo real para nuevas reservas de la web
@@ -124,6 +258,7 @@ export const AppProvider = ({ children }) => {
                 table: 'bookings',
                 filter: 'channel_id=eq.web' 
             }, (payload) => {
+                if (authorizedTokenRef.current !== activeToken) return;
                 console.log('¡Nueva reserva web recibida!', payload);
                 if (audioEnabled) {
                     playNotificationSound();
@@ -144,11 +279,13 @@ export const AppProvider = ({ children }) => {
         window.addEventListener('touchstart', enableAudioOnInteraction, { once: true });
 
         return () => {
+            ++fetchRequestIdRef.current;
+            ++blocksRequestIdRef.current;
             supabase.removeChannel(channel);
             window.removeEventListener('click', enableAudioOnInteraction);
             window.removeEventListener('touchstart', enableAudioOnInteraction);
         };
-    }, [audioEnabled]);
+    }, [audioEnabled, activeToken]);
 
     const toggleAudio = async () => {
         if (!audioContextRef.current) {
@@ -209,9 +346,22 @@ export const AppProvider = ({ children }) => {
             net_income: parseFloat(bookingData.netIncome) || 0,
             deposit: parseFloat(bookingData.deposit) || 0
         };
-        const { error } = await supabase.from('bookings').insert([dbData]);
-        if (error) console.error(error);
-        else fetchData();
+        const { data, error } = await supabase.from('bookings').insert([dbData]).select('*');
+        if (error) {
+            console.error('Error in addBooking:', error);
+            if (error.code === '23P01') {
+                if (error.message?.toLowerCase().includes('bloquead')) {
+                    throw new Error('No se puede crear la reserva: las fechas seleccionadas coinciden con un periodo bloqueado en el calendario.');
+                }
+                throw new Error('Conflicto de disponibilidad: las fechas seleccionadas coinciden con otra reserva o bloqueo existente.');
+            }
+            if (error.code === '42501' || error.message?.toLowerCase().includes('policy') || error.message?.toLowerCase().includes('row-level security')) {
+                throw new Error('No tienes permisos autorizados para crear reservas.');
+            }
+            throw new Error(error.message || 'Error al guardar la reserva en la base de datos.');
+        }
+        await fetchData();
+        return data?.[0];
     };
 
     const updateBooking = async (id, updatedData) => {
@@ -225,15 +375,89 @@ export const AppProvider = ({ children }) => {
             net_income: parseFloat(updatedData.netIncome) || 0,
             deposit: parseFloat(updatedData.deposit) || 0
         };
-        const { error } = await supabase.from('bookings').update(dbData).eq('id', id);
-        if (error) console.error(error);
-        else fetchData();
+        const { data, error } = await supabase.from('bookings').update(dbData).eq('id', id).select('*');
+        if (error) {
+            console.error('Error in updateBooking:', error);
+            if (error.code === '23P01') {
+                if (error.message?.toLowerCase().includes('bloquead')) {
+                    throw new Error('No se puede modificar la reserva: las fechas seleccionadas coinciden con un periodo bloqueado en el calendario.');
+                }
+                throw new Error('Conflicto de disponibilidad: las fechas seleccionadas coinciden con otra reserva o bloqueo existente.');
+            }
+            if (error.code === '42501' || error.message?.toLowerCase().includes('policy') || error.message?.toLowerCase().includes('row-level security')) {
+                throw new Error('No tienes permisos autorizados para modificar reservas.');
+            }
+            throw new Error(error.message || 'Error al actualizar la reserva en la base de datos.');
+        }
+        await fetchData();
+        return data?.[0];
     };
 
     const deleteBooking = async (id) => {
         const { error } = await supabase.from('bookings').delete().eq('id', id);
-        if (error) console.error(error);
-        else fetchData();
+        if (error) {
+            console.error('Error in deleteBooking:', error);
+            if (error.code === '42501' || error.message?.toLowerCase().includes('policy') || error.message?.toLowerCase().includes('row-level security')) {
+                throw new Error('No tienes permisos autorizados para anular reservas.');
+            }
+            throw new Error(error.message || 'Error al anular la reserva en la base de datos.');
+        }
+        await fetchData();
+    };
+
+    // Calendar Blocks Actions (Fase C8.1)
+    const addCalendarBlock = async ({ house_id, check_in, check_out, reason }) => {
+        if (!house_id || !check_in || !check_out) {
+            throw new Error('Faltan datos obligatorios para registrar el bloqueo (casa, fecha de inicio y salida).');
+        }
+        if (check_out <= check_in) {
+            throw new Error('La fecha de salida debe ser posterior a la fecha de inicio.');
+        }
+
+        const payload = {
+            house_id: String(house_id).toLowerCase().trim(),
+            check_in,
+            check_out,
+            reason: reason ? String(reason).trim() : 'Bloqueo manual'
+        };
+
+        const { data, error } = await supabase
+            .from('calendar_blocks')
+            .insert([payload])
+            .select('id, house_id, check_in, check_out, reason');
+
+        if (error) {
+            if (error.code === '23P01') {
+                throw new Error('Conflicto de disponibilidad: el periodo coincide con una reserva o bloqueo existente.');
+            }
+            if (error.code === '42501' || error.message?.toLowerCase().includes('policy') || error.message?.toLowerCase().includes('row-level security')) {
+                throw new Error('No tienes permisos de administrador autorizados para registrar bloqueos.');
+            }
+            throw new Error(error.message || 'Error al guardar el bloqueo en base de datos.');
+        }
+
+        await fetchCalendarBlocks();
+        return data?.[0];
+    };
+
+    const deleteCalendarBlock = async (blockId) => {
+        if (!blockId) {
+            throw new Error('Identificador de bloqueo (UUID) no especificado para eliminar.');
+        }
+
+        const { error } = await supabase
+            .from('calendar_blocks')
+            .delete()
+            .eq('id', blockId);
+
+        if (error) {
+            if (error.code === '42501' || error.message?.toLowerCase().includes('policy') || error.message?.toLowerCase().includes('row-level security')) {
+                throw new Error('No tienes permisos de administrador autorizados para eliminar bloqueos.');
+            }
+            throw new Error(error.message || 'Error al eliminar el bloqueo en base de datos.');
+        }
+
+        await fetchCalendarBlocks();
     };
 
     const sendToViajeros = async (booking) => {
@@ -616,11 +840,29 @@ export const AppProvider = ({ children }) => {
         categoryId: e.category_id || ''
     }));
 
+    const adaptedCalendarBlocks = (calendarBlocks || []).map(cb => ({
+        id: cb.id,
+        houseId: cb.house_id || cb.houseId || '',
+        checkIn: cb.check_in || cb.checkIn || '',
+        checkOut: cb.check_out || cb.checkOut || '',
+        house_id: cb.house_id || cb.houseId || '',
+        check_in: cb.check_in || cb.checkIn || '',
+        check_out: cb.check_out || cb.checkOut || '',
+        reason: cb.reason || ''
+    }));
+
     return (
         <AppContext.Provider
             value={{
                 bookings: adaptedBookings,
                 expenses: adaptedExpenses,
+                expensesError,
+                calendarBlocks: adaptedCalendarBlocks,
+                calendarBlocksLoading,
+                calendarBlocksError,
+                addCalendarBlock,
+                deleteCalendarBlock,
+                fetchCalendarBlocks,
                 loading,
                 addBooking,
                 updateBooking,

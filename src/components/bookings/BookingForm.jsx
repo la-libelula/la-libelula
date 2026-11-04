@@ -21,8 +21,12 @@ const BookingForm = ({ onClose, initialData = null }) => {
         calendarSettings,
         pricingSeasons,
         pricingSpecialPeriods,
+        calendarBlocks,
+        calendarBlocksLoading,
+        calendarBlocksError,
         loading
     } = useApp();
+    const [isSaving, setIsSaving] = useState(false);
     const { session } = useAuth();
     const [isSending, setIsSending] = useState(false);
     const [sentStatus, setSentStatus] = useState(null); // 'success' | 'error' | null
@@ -243,23 +247,48 @@ const BookingForm = ({ onClose, initialData = null }) => {
         }));
     };
 
-    const checkOverlap = (start, end, houseId, excludeId = null) => {
+    // Validación integral de solapamientos con reservas y bloqueos (Fase C10.1)
+    const checkOverlapConflict = (start, end, houseId, excludeId = null) => {
         const startDate = new Date(start);
         const endDate = new Date(end);
 
-        return bookings.some(b => {
+        // 1. Conflicto con reservas existentes en la misma casa [check_in, check_out)
+        const overlappingBooking = (bookings || []).find(b => {
             if (b.id === excludeId) return false;
-            if (b.houseId !== houseId) return false;
-            const bStart = new Date(b.checkIn);
-            const bEnd = new Date(b.checkOut);
+            if ((b.houseId || b.house_id) !== houseId) return false;
+            const bStart = new Date(b.checkIn || b.check_in);
+            const bEnd = new Date(b.checkOut || b.check_out);
             return startDate < bEnd && endDate > bStart;
         });
+
+        if (overlappingBooking) {
+            return { hasConflict: true, type: 'booking', details: overlappingBooking };
+        }
+
+        // 2. Conflicto con bloqueos de fechas de la misma casa [check_in, check_out)
+        const overlappingBlock = (calendarBlocks || []).find(cb => {
+            if ((cb.houseId || cb.house_id) !== houseId) return false;
+            const cbStart = new Date(cb.checkIn || cb.check_in);
+            const cbEnd = new Date(cb.checkOut || cb.check_out);
+            return startDate < cbEnd && endDate > cbStart;
+        });
+
+        if (overlappingBlock) {
+            return { hasConflict: true, type: 'block', details: overlappingBlock };
+        }
+
+        return { hasConflict: false, type: null, details: null };
     };
 
-    const handleDelete = () => {
+    const handleDelete = async () => {
         if (window.confirm('¿Realmente quieres anular esta reserva?')) {
-            deleteBooking(initialData.id);
-            onClose();
+            try {
+                await deleteBooking(initialData.id);
+                onClose();
+            } catch (err) {
+                console.error('Error al anular reserva:', err);
+                alert(err.message || 'Error al anular la reserva en la base de datos.');
+            }
         }
     };
 
@@ -282,8 +311,10 @@ const BookingForm = ({ onClose, initialData = null }) => {
         }
     };
 
-    const handleSubmit = (e) => {
+    const handleSubmit = async (e) => {
         e.preventDefault();
+
+        if (isSaving) return;
 
         if (!formData.guestName || !formData.checkIn || !formData.checkOut || !formData.totalAmount) {
             alert('Por favor completa todos los campos obligatorios');
@@ -295,8 +326,23 @@ const BookingForm = ({ onClose, initialData = null }) => {
             return;
         }
 
-        if (checkOverlap(formData.checkIn, formData.checkOut, formData.houseId, initialData?.id)) {
-            alert('¡Conflicto de fechas! Esta casa ya está reservada en esos días.');
+        // Validación de seguridad de consulta de bloqueos (Fase C10.1 - Instrucción 8)
+        if (calendarBlocksLoading) {
+            alert('Comprobando disponibilidad de fechas bloqueadas, por favor espera un momento...');
+            return;
+        }
+        if (calendarBlocksError) {
+            alert(`No se pudo verificar la disponibilidad de fechas bloqueadas (${calendarBlocksError}). Por seguridad, revisa la conexión antes de guardar.`);
+            return;
+        }
+
+        const overlapCheck = checkOverlapConflict(formData.checkIn, formData.checkOut, formData.houseId, initialData?.id);
+        if (overlapCheck.hasConflict) {
+            if (overlapCheck.type === 'block') {
+                alert('¡Conflicto con fechas bloqueadas! El periodo seleccionado coincide con un bloqueo de calendario activo para esta casa.');
+            } else {
+                alert('¡Conflicto de fechas! Esta casa ya tiene una reserva activa en esos días.');
+            }
             return;
         }
 
@@ -322,16 +368,40 @@ const BookingForm = ({ onClose, initialData = null }) => {
         delete dataToSave.guestPhone;
         delete dataToSave.policyLabel;
 
-        if (initialData) {
-            updateBooking(initialData.id, dataToSave);
-        } else {
-            addBooking(dataToSave);
+        setIsSaving(true);
+        try {
+            if (initialData) {
+                await updateBooking(initialData.id, dataToSave);
+            } else {
+                await addBooking(dataToSave);
+            }
+            onClose();
+        } catch (err) {
+            console.error('Error al guardar reserva:', err);
+            alert(err.message || 'Error al guardar la reserva en la base de datos.');
+        } finally {
+            setIsSaving(false);
         }
-        onClose();
     };
 
     return (
         <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+            {calendarBlocksError && (
+                <div style={{
+                    padding: '0.75rem 1rem',
+                    backgroundColor: '#fef2f2',
+                    border: '1px solid #fecaca',
+                    borderRadius: 'var(--radius-md)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '0.5rem',
+                    color: '#b91c1c',
+                    fontSize: '0.85rem'
+                }}>
+                    <AlertTriangle size={18} style={{ flexShrink: 0 }} />
+                    <span>Aviso de seguridad: No se pudo verificar la lista de fechas bloqueadas ({calendarBlocksError}).</span>
+                </div>
+            )}
             
             {/* SECCIÓN: DETALLES ALOJAMIENTO */}
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
@@ -743,8 +813,8 @@ const BookingForm = ({ onClose, initialData = null }) => {
                     <Button type="button" variant="secondary" onClick={onClose} style={{ width: '100%', justifyContent: 'center' }}>
                         Cerrar
                     </Button>
-                    <Button type="submit" icon={Save} style={{ width: '100%', justifyContent: 'center' }}>
-                        {initialData ? 'Actualizar' : 'Guardar'}
+                    <Button type="submit" icon={isSaving ? Loader2 : Save} disabled={isSaving} style={{ width: '100%', justifyContent: 'center' }}>
+                        {isSaving ? 'Guardando...' : (initialData ? 'Actualizar' : 'Guardar')}
                     </Button>
                 </div>
             </div>
