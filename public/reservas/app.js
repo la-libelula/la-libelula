@@ -182,6 +182,7 @@ bookingForm.onsubmit = async (e) => {
 
     const policyLabel = policy === 'non_refundable' ? 'AHORRO' : 'ESTANDAR';
 
+    const bookingId = (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : '';
     const bookingData = {
         check_in: selectedStartDate,
         check_out: selectedEndDate,
@@ -193,6 +194,9 @@ bookingForm.onsubmit = async (e) => {
         deposit: depositRequired,
         created_at: new Date().toISOString()
     };
+    if (bookingId) {
+        bookingData.id = bookingId;
+    }
 
     // Revalidación estricta de entorno y disponibilidad previa a la inserción (Fase C12.2)
     if (!supabaseClient) {
@@ -302,69 +306,17 @@ function formatDateEuropean(dateStr) {
 }
 
 async function sendTelegramNotification(booking, guestName, guestPhone, policy) {
-    const token = '8652219291:AAH9cRDpStBD4dbU9sb2PisIxIvvSxL6LG4';
-    const chatId = '8625244917';
-    
-    const houseName = booking.house_id === 'gredos' ? 'La Libélula de Gredos' : 'La Libélula de Valles';
-    const policyText = policy === 'non_refundable' ? '❌ NO REEMBOLSABLE (-10%)' : '✅ ESTÁNDAR (Con devolución)';
-    const paymentExpected = policy === 'non_refundable' ? `${booking.total_amount}€ (100%)` : `50€ (Señal)`;
-
-    // Formatear fechas para los mensajes
-    const dateRange = formatRangeSpanish(booking.check_in, booking.check_out);
-    const checkInEuro = formatDateEuropean(booking.check_in);
-    const checkOutEuro = formatDateEuropean(booking.check_out);
-
-    // Preparar link de WhatsApp con el mensaje largo y profesional de Mayte
-    const cleanPhone = guestPhone.replace(/\D/g, '');
-    const whatsappPhone = cleanPhone.length === 9 ? '34' + cleanPhone : cleanPhone;
-    
-    // Extraer solo el primer nombre para un trato más cercano
-    const firstName = guestName.trim().split(' ')[0];
-    
-    const isStandardDeposit50 = policy !== 'non_refundable' && (Number(booking.deposit) === 50);
-    const refundClause = isStandardDeposit50
-        ? '\n\nEl anticipo de 50 € es reembolsable si cancelas tu reserva con al menos 24 horas de antelación respecto a la hora de entrada prevista.'
-        : '';
-
-    const waText = `🎉 ¡Muchas gracias ${firstName} por tu reserva en ${houseName} del ${dateRange}!
-
-Soy Mayte, propietaria de la casa. Para confirmar tu reserva necesito que realices el bizum de ${booking.deposit}€ en las próximas 24 horas. Si no, la reserva no será confirmada.${refundClause}
-
-Cuando se aproxime la fecha de llegada, te escribiré para darte información de la casa y zona. Hasta entonces, si tienes alguna pregunta, no dudes en contactarme.
-
-Mayte: 621 035 482`;
-
-    const waLink = `https://wa.me/${whatsappPhone}?text=${encodeURIComponent(waText)}`;
-
-    const message = `
-🛎 *¡NUEVA SOLICITUD DE RESERVA!*
---------------------------------
-👤 *Cliente:* ${guestName}
-📞 *Teléfono:* ${guestPhone}
-🏠 *Casa:* ${houseName}
-📅 *Entrada:* ${checkInEuro}
-📅 *Salida:* ${checkOutEuro}
---------------------------------
-💎 *TARIFA:* ${policyText}
-💰 *PAGO EXPECTADO:* ${paymentExpected}
-💰 *TOTAL ESTANCIA:* ${booking.total_amount}€
---------------------------------
-💬 [Enviar WhatsApp de Mayte](${waLink})
-🔗 [Llamar al cliente](tel:${guestPhone})
-    `;
-
+    if (!booking || !booking.id) return;
     try {
-        await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+        await fetch('https://www.lalibeluladegredos.com/api/notify-booking', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-                chat_id: chatId,
-                text: message,
-                parse_mode: 'Markdown'
+                bookingId: booking.id
             })
         });
     } catch (e) {
-        console.error('Error enviando Telegram:', e);
+        console.warn('Fallo en la comunicación con el servicio de avisos:', e);
     }
 }
 
