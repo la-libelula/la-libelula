@@ -1,7 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { supabase } from '../lib/supabase';
-import { db_viajeros } from '../lib/firebase_viajeros';
-import { collection, addDoc } from 'firebase/firestore';
 import { HOUSES, CHANNELS } from '../utils/constants';
 import { useAuth } from './AuthContext';
 
@@ -25,6 +23,7 @@ export const AppProvider = ({ children }) => {
 
     const fetchRequestIdRef = useRef(0);
     const blocksRequestIdRef = useRef(0);
+    const sendingToViajerosRef = useRef(false);
     const authorizedTokenRef = useRef(null);
     authorizedTokenRef.current = activeToken;
 
@@ -461,54 +460,54 @@ export const AppProvider = ({ children }) => {
     };
 
     const sendToViajeros = async (booking) => {
-        console.log('DEBUG - Datos de la reserva a enviar:', booking);
+        if (sendingToViajerosRef.current) {
+            return { success: false, error: 'Ya hay un envío en curso. Espera un momento.' };
+        }
+
+        sendingToViajerosRef.current = true;
         try {
-            // Mapeo de casa a código de establecimiento
-            const houseCodes = {
-                'gredos': '0000376379',
-                'valles': '0000375938'
-            };
-
-            const houseCode = houseCodes[booking.houseId] || '';
-            if (!houseCode) throw new Error('Código de casa no encontrado');
-
-            // Generar referencia (AAAAMMDDx, donde x es G o V)
-            const refDate = booking.checkIn.replace(/-/g, '');
-            const houseLetter = booking.houseId === 'gredos' ? 'G' : 'V';
-            const referencia = `${refDate}${houseLetter}`;
-
-            // Fecha de contrato (creación original en Supabase)
-            // Si por algún motivo no tiene created_at, usamos hoy como backup
-            const fechaContrato = booking.created_at 
-                ? new Date(booking.created_at).toISOString().split('T')[0] 
-                : new Date().toISOString().split('T')[0];
-
-            // Mapeo de Tipo de Pago
-            let tipoPago = 'MOVIL'; // Bizum por defecto solicitado
-            if (['booking', 'airbnb'].includes(booking.channelId)) {
-                tipoPago = 'PLATF'; // Plataforma para externas
+            let token = authorizedTokenRef.current || sessionRef.current?.access_token;
+            if (!token) {
+                const { data: sessionData } = await supabase.auth.getSession();
+                token = sessionData?.session?.access_token || null;
+            }
+            if (!token) {
+                throw new Error('Sesión administrativa no disponible. Inicia sesión de nuevo.');
             }
 
-            const registrationData = {
-                referencia,
-                codigoEstablecimiento: houseCode,
-                fechaContrato,
-                fechaEntrada: booking.checkIn,
-                fechaSalida: booking.checkOut,
-                numPersonas: 8, // Valor por defecto solicitado
-                numHabitaciones: 1, // Siempre 1 para alquiler íntegro
-                titular: booking.guestName,
-                tipoPago,
-                fechaPago: booking.checkIn,
-                medioPago: 'Sincronizado desde Gestión',
-                created_at: new Date().toISOString()
-            };
+            const response = await fetch('/api/auth/check?action=send-to-viajeros', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${token}`
+                },
+                body: JSON.stringify({
+                    id: booking?.id ?? null,
+                    houseId: booking?.houseId,
+                    checkIn: booking?.checkIn,
+                    checkOut: booking?.checkOut,
+                    guestName: booking?.guestName,
+                    channelId: booking?.channelId,
+                    created_at: booking?.created_at || null
+                })
+            });
 
-            await addDoc(collection(db_viajeros, 'bookings'), registrationData);
-            return { success: true };
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok || !data?.ok) {
+                throw new Error(data?.error || `Error del servidor (${response.status})`);
+            }
+
+            return {
+                success: true,
+                bookingId: data.bookingId,
+                referencia: data.referencia,
+                alreadyExists: Boolean(data.alreadyExists)
+            };
         } catch (error) {
             console.error('Error enviando a Registro:', error);
             return { success: false, error: error.message };
+        } finally {
+            sendingToViajerosRef.current = false;
         }
     };
 

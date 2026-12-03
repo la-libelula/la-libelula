@@ -6,6 +6,7 @@ import {
   decryptKeyboxCode,
   CODE_REGEX
 } from '../../lib/server/keyboxCrypto.js';
+import { createStayInViajeros } from '../../lib/server/viajerosAdmin.js';
 
 const VALID_HOUSES = new Set(['gredos', 'valles']);
 const ALLOWED_PATCH_FIELDS = new Set(['house_id', 'code']);
@@ -37,6 +38,62 @@ export default async function handler(req, res, testDeps = {}) {
   const getKey = testDeps?.getKeyboxEncryptionKey || getKeyboxEncryptionKey;
 
   const isKeyboxAction = req.query?.action === 'keybox' || (req.url && req.url.includes('action=keybox'));
+  const isSendToViajerosAction =
+    req.query?.action === 'send-to-viajeros' || (req.url && req.url.includes('action=send-to-viajeros'));
+
+  // ---------------------------------------------------------------------------
+  // CASO 3: ENVÍO AUTORIZADO DE ESTANCIA A CHECK-IN RURAL (action=send-to-viajeros)
+  // ---------------------------------------------------------------------------
+  if (isSendToViajerosAction) {
+    if (typeof res?.setHeader === 'function') {
+      res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    }
+
+    if (req.method === 'OPTIONS') {
+      return res.status(200).end();
+    }
+
+    if (req.method !== 'POST') {
+      return res.status(405).json({ ok: false, error: 'Método no permitido. Utilizar POST.' });
+    }
+
+    const authResult = await checkAuth(req);
+    if (!authResult || authResult.status !== 200) {
+      return res.status(authResult?.status || 401).json({
+        ok: false,
+        error: authResult?.error || 'No autorizado para enviar estancias a Check-in Rural.'
+      });
+    }
+
+    if (!isPlainObject(req.body)) {
+      return res.status(400).json({ ok: false, error: 'El cuerpo de la solicitud debe ser un objeto JSON válido.' });
+    }
+
+    const createStay = testDeps?.createStayInViajeros || createStayInViajeros;
+    try {
+      const result = await createStay(req.body, testDeps?.viajerosDeps);
+      return res.status(result.alreadyExists ? 200 : 201).json({
+        ok: true,
+        created: result.created,
+        alreadyExists: result.alreadyExists,
+        bookingId: result.bookingId,
+        referencia: result.referencia
+      });
+    } catch (err) {
+      const msg = err?.message || 'Error interno al enviar la estancia a Check-in Rural.';
+      const isClientError =
+        msg.includes('Código de casa') ||
+        msg.includes('fechas') ||
+        msg.includes('titular') ||
+        msg.includes('Datos de reserva');
+      console.error('[auth/check?action=send-to-viajeros] Error:', msg);
+      return res.status(isClientError ? 400 : 500).json({
+        ok: false,
+        error: isClientError ? msg : 'No se pudo registrar la estancia en Check-in Rural.'
+      });
+    }
+  }
 
   // ---------------------------------------------------------------------------
   // CASO 1: VERIFICACIÓN GENERAL DE SESIÓN (GET /api/auth/check habitual)
