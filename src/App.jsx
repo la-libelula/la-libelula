@@ -7,9 +7,12 @@ import Stats from './pages/Stats';
 import History from './pages/History';
 import Settings from './pages/Settings';
 import Alarms from './pages/Alarms';
+import Invoicing from './pages/Invoicing';
 import Login from './pages/Login';
 import ResetPassword from './pages/ResetPassword';
 import PrivateRoute from './components/auth/PrivateRoute';
+
+const INVOICING_ENABLED = import.meta.env.VITE_ENABLE_INVOICING === 'true';
 
 function App() {
   return (
@@ -24,6 +27,10 @@ function App() {
         <Route path="history" element={<History />} />
         <Route path="alarms" element={<Alarms />} />
         <Route path="settings" element={<Settings />} />
+        <Route
+          path="invoicing"
+          element={INVOICING_ENABLED ? <Invoicing /> : <Navigate to="/" replace />}
+        />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>

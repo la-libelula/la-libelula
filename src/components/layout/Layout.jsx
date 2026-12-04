@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
-import { LayoutDashboard, CalendarDays, ReceiptEuro, BarChart3, Home, Clock, Menu, X as CloseIcon, LogOut, User, ShieldCheck, HelpCircle, Bell, BellOff, Link as LinkIcon, CheckCircle2 } from 'lucide-react';
+import { LayoutDashboard, CalendarDays, ReceiptEuro, BarChart3, Home, Clock, Menu, X as CloseIcon, LogOut, User, ShieldCheck, HelpCircle, Bell, BellOff, Link as LinkIcon, CheckCircle2, FileText } from 'lucide-react';
 import HelpModal from '../ui/HelpModal.jsx';
 import { useApp } from '../../context/AppContext';
 import { useNavigate } from 'react-router-dom';
@@ -77,6 +77,8 @@ const Layout = () => {
         }
     };
 
+    const invoicingEnabled = import.meta.env.VITE_ENABLE_INVOICING === 'true';
+
     const navItems = [
         { to: '/', icon: LayoutDashboard, label: 'Panel' },
         { to: '/bookings', icon: CalendarDays, label: 'Reservas' },
@@ -86,6 +88,10 @@ const Layout = () => {
           { to: '/alarms', icon: Bell, label: 'Alarmas' },
         { to: '/settings', icon: ShieldCheck, label: 'Precios' },
     ];
+
+    const desktopNavItems = invoicingEnabled
+        ? [...navItems, { to: '/invoicing', icon: FileText, label: 'Facturación' }]
+        : navItems;
 
     return (
         <div style={{ display: 'flex', minHeight: '100vh', backgroundColor: 'var(--color-background)', flexDirection: 'column' }}>
@@ -299,7 +305,28 @@ const Layout = () => {
                         <span style={{ fontSize: '1.2rem', fontWeight: 800, color: 'var(--color-primary)', letterSpacing: '-0.03em', display: 'block', lineHeight: 1 }}>La Libélula</span>
                     </div>
                 </div>
-                <div style={{ display: 'flex', gap: '8px' }}>
+                <div className="mobile-header-actions" style={{ display: 'flex', gap: '6px', flexShrink: 0 }}>
+                    {invoicingEnabled && (
+                        <NavLink
+                            to="/invoicing"
+                            title="Facturación (Simulación)"
+                            data-testid="mobile-invoicing-btn"
+                            style={({ isActive }) => ({
+                                background: isActive ? 'var(--color-primary)' : 'rgba(46, 90, 53, 0.08)',
+                                border: '1px solid rgba(46, 90, 53, 0.2)',
+                                color: isActive ? 'white' : 'var(--color-primary)',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                width: '36px',
+                                height: '36px',
+                                borderRadius: '50%',
+                                textDecoration: 'none'
+                            })}
+                        >
+                            <FileText size={18} />
+                        </NavLink>
+                    )}
                     {/* Link Valles */}
                     <button
                         onClick={() => handleCopyLink('valles')}
@@ -426,7 +453,7 @@ const Layout = () => {
                         </div>
                     </div>
                     <nav style={{ flex: 1, padding: '0 1rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                        {navItems.map((item) => (
+                        {desktopNavItems.map((item) => (
                             <NavLink
                                 key={item.to}
                                 to={item.to}
@@ -621,6 +648,11 @@ const Layout = () => {
                     .sidebar-desktop { display: none !important; }
                     .main-content { margin-left: 0 !important; padding: 1rem 0.5rem 80px 0.5rem !important; }
                     .mobile-bottom-nav { display: flex !important; }
+                }
+                @media (max-width: 390px) {
+                    .mobile-header { padding: 0.6rem 0.65rem !important; }
+                    .mobile-header-actions { gap: 4px !important; }
+                    .mobile-header-actions button, .mobile-header-actions a { width: 34px !important; height: 34px !important; padding: 6px !important; }
                 }
                 @media (min-width: 769px) {
                     .mobile-header { display: none !important; }

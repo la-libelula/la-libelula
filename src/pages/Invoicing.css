@@ -1,0 +1,229 @@
+/* Estilos responsivos exclusivos del módulo de Facturación (F1-MEJ-009) */
+
+.inv-page {
+  display: flex;
+  flex-direction: column;
+  gap: 1.15rem;
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
+.inv-money {
+  white-space: nowrap;
+}
+
+.inv-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.inv-filters-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 0.7rem;
+  align-items: end;
+}
+
+.inv-mobile-filters-toggle {
+  display: none;
+}
+
+.inv-subtabs {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.inv-subtab-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  padding: 0.58rem 0.9rem;
+  border-radius: var(--radius-md);
+  font-size: 0.83rem;
+  cursor: pointer;
+  min-height: 40px;
+}
+
+.inv-summary-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+  gap: 0.75rem;
+}
+
+.inv-breakdown-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 0.85rem;
+}
+
+.inv-card-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.8rem;
+}
+
+.inv-a4-sheet {
+  border: 2px dashed #d97706;
+  border-radius: var(--radius-md);
+  background-color: #ffffff;
+  max-width: 794px;
+  margin: 0 auto;
+  padding: 1.6rem 1.75rem;
+  box-shadow: 0 4px 18px rgba(15, 23, 42, 0.08);
+}
+
+.inv-a4-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 1.25rem;
+}
+
+.inv-a4-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 1rem;
+  flex: 1;
+  min-width: 0;
+}
+
+.inv-a4-logo {
+  width: 100px;
+  height: 100px;
+  object-fit: contain;
+  border-radius: 10px;
+  flex-shrink: 0;
+  display: block;
+}
+
+.inv-a4-right {
+  text-align: right;
+  flex-shrink: 0;
+  min-width: 215px;
+}
+
+.inv-a4-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.inv-modal-body {
+  padding: 1.15rem 1.15rem 2.25rem 1.15rem;
+  overflow-y: auto;
+  flex: 1;
+  -webkit-overflow-scrolling: touch;
+}
+
+@media (max-width: 1024px) {
+  .inv-kpi-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .inv-page {
+    gap: 0.9rem;
+    padding-bottom: 5.5rem;
+  }
+
+  .inv-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.6rem;
+  }
+
+  .inv-kpi-card--full-mobile {
+    grid-column: 1 / -1;
+  }
+
+  .inv-mobile-filters-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.4rem;
+    padding: 0.52rem 0.8rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--color-border);
+    background-color: white;
+    color: var(--color-primary);
+    font-weight: 600;
+    font-size: 0.82rem;
+    min-height: 40px;
+    cursor: pointer;
+  }
+
+  .inv-filters-collapsible--closed {
+    display: none;
+  }
+
+  .inv-filters-grid {
+    grid-template-columns: 1fr;
+    gap: 0.6rem;
+  }
+
+  .inv-subtabs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.45rem;
+  }
+
+  .inv-subtab-btn {
+    padding: 0.55rem 0.5rem;
+    font-size: 0.78rem;
+    min-height: 42px;
+    text-align: center;
+  }
+
+  .inv-summary-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.6rem;
+  }
+
+  .inv-breakdown-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .inv-card-actions {
+    width: 100%;
+    display: flex;
+    gap: 0.5rem;
+  }
+
+  .inv-card-actions > button {
+    flex: 1;
+    justify-content: center;
+    min-height: 40px;
+  }
+
+  .inv-a4-sheet {
+    padding: 1rem;
+  }
+
+  .inv-a4-header {
+    flex-direction: column;
+    gap: 0.85rem;
+  }
+
+  .inv-a4-logo {
+    width: 76px;
+    height: 76px;
+  }
+
+  .inv-a4-right {
+    text-align: left;
+    width: 100%;
+    min-width: 0;
+    border-top: 1px dashed var(--color-border);
+    padding-top: 0.7rem;
+  }
+
+  .inv-modal-body {
+    padding: 0.9rem 0.9rem 2.5rem 0.9rem;
+  }
+}

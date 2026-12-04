@@ -1,0 +1,449 @@
+/**
+ * Motor puro de cálculo económico y utilidades de formato para Facturación (Fase F1 — Simulación).
+ * - Aritmética exacta en céntimos enteros para evitar errores de coma flotante.
+ * - Redondeo explícito Half-Away-From-Zero a 2 decimales (céntimos).
+ * - Distingue IVA incluido vs. IVA añadido, tipos 10% / 21% / 0%, y operaciones exentas.
+ * - Nunca utiliza el ingreso neto de plataformas (Booking/Airbnb) como base automática.
+ */
+
+export const PRICING_MODES = {
+  VAT_INCLUDED: 'vat_included',
+  VAT_EXCLUDED: 'vat_excluded'
+};
+
+export const TAX_TREATMENTS = {
+  TAXABLE: 'taxable',
+  TAXABLE_ZERO: 'taxable_zero',
+  EXEMPT: 'exempt'
+};
+
+export const INVOICE_KINDS = {
+  ADVANCE: 'advance',
+  FINAL: 'final',
+  FULL: 'full',
+  RECTIFYING: 'rectifying'
+};
+
+export const INVOICE_FORMATS = {
+  COMPLETE: 'complete',
+  SIMPLIFIED: 'simplified'
+};
+
+/**
+ * Redondea un número de céntimos con criterio Half-Away-From-Zero (estándar comercial/fiscal).
+ */
+export function roundCents(value) {
+  if (!Number.isFinite(value)) return 0;
+  return Math.sign(value) * Math.floor(Math.abs(value) + 0.5 + 1e-12);
+}
+
+export function eurosToCents(euros) {
+  const num = typeof euros === 'string' ? Number(euros.replace(',', '.').trim()) : Number(euros);
+  if (!Number.isFinite(num)) return NaN;
+  return roundCents(num * 100);
+}
+
+export function centsToEuros(cents) {
+  return Number((cents / 100).toFixed(2));
+}
+
+/**
+ * Formatea importes en formato es-ES con 2 decimales y separador de miles siempre activo.
+ */
+export function formatCurrencyES(amount) {
+  const num = Number(amount);
+  if (!Number.isFinite(num)) return '0,00 €';
+  const formatted = new Intl.NumberFormat('es-ES', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+    useGrouping: 'always'
+  }).format(num);
+  return `${formatted} €`;
+}
+
+/**
+ * Formatea una fecha ISO (YYYY-MM-DD o ISO timestamp) a DD/MM/AAAA sin alterar el dato interno.
+ */
+export function formatDateES(isoDate) {
+  if (!isoDate || typeof isoDate !== 'string') return '—';
+  const datePart = isoDate.slice(0, 10);
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(datePart);
+  if (!match) return isoDate;
+  return `${match[3]}/${match[2]}/${match[1]}`;
+}
+
+/**
+ * Formatea una fecha y hora ISO a DD/MM/AAAA HH:mm.
+ */
+export function formatDateTimeES(isoDateTime) {
+  if (!isoDateTime) return '—';
+  const d = new Date(isoDateTime);
+  if (Number.isNaN(d.getTime())) return formatDateES(String(isoDateTime));
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const yyyy = d.getFullYear();
+  const hh = String(d.getHours()).padStart(2, '0');
+  const min = String(d.getMinutes()).padStart(2, '0');
+  return `${dd}/${mm}/${yyyy} ${hh}:${min}`;
+}
+
+/**
+ * Genera el concepto predeterminado editable para una factura de alojamiento rural.
+ */
+export function buildDefaultInvoiceConcept({
+  houseName = 'Alojamiento rural',
+  checkIn = '',
+  checkOut = '',
+  nights = 1,
+  invoiceKind = INVOICE_KINDS.FULL
+} = {}) {
+  const nightsNum = Number(nights) || 1;
+  const nightsLabel = `${nightsNum} ${nightsNum === 1 ? 'noche' : 'noches'}`;
+  const datesLabel =
+    checkIn && checkOut
+      ? `, del ${formatDateES(checkIn)} al ${formatDateES(checkOut)} (${nightsLabel})`
+      : '';
+
+  if (invoiceKind === INVOICE_KINDS.ADVANCE) {
+    return `Anticipo de alojamiento rural de alquiler íntegro en ${houseName}${datesLabel}.`;
+  }
+  return `Alojamiento rural de alquiler íntegro en ${houseName}${datesLabel}.`;
+}
+
+/**
+ * Calcula base imponible, cuota de IVA, total, deducción de anticipos y saldo restante.
+ */
+export function calculateInvoiceAmounts({
+  amount,
+  pricingMode = PRICING_MODES.VAT_INCLUDED,
+  taxTreatment = TAX_TREATMENTS.TAXABLE,
+  vatRate = 10,
+  invoiceKind = INVOICE_KINDS.FULL,
+  previouslyInvoicedAdvance = 0,
+  bookingGrossTotal = null
+}) {
+  const rawCents = eurosToCents(amount);
+  if (Number.isNaN(rawCents) || rawCents < 0) {
+    return {
+      valid: false,
+      error: 'El importe debe ser un número válido mayor o igual que 0.',
+      taxBase: 0,
+      vatRate: 0,
+      vatAmount: 0,
+      totalAmount: 0,
+      previouslyInvoicedAdvance: 0,
+      remainingAmount: 0,
+      isExempt: false,
+      vatLabel: '0,00 €'
+    };
+  }
+
+  const prevAdvanceCents = eurosToCents(previouslyInvoicedAdvance || 0);
+  if (Number.isNaN(prevAdvanceCents) || prevAdvanceCents < 0) {
+    return {
+      valid: false,
+      error: 'El anticipo previamente facturado no puede ser negativo.',
+      taxBase: 0,
+      vatRate: 0,
+      vatAmount: 0,
+      totalAmount: 0,
+      previouslyInvoicedAdvance: 0,
+      remainingAmount: 0,
+      isExempt: false,
+      vatLabel: '0,00 €'
+    };
+  }
+
+  let effectiveInputCents = rawCents;
+  if (invoiceKind === INVOICE_KINDS.FINAL && prevAdvanceCents > 0) {
+    if (prevAdvanceCents > rawCents) {
+      return {
+        valid: false,
+        error: 'El anticipo previamente facturado no puede superar el importe total de la reserva.',
+        taxBase: 0,
+        vatRate: 0,
+        vatAmount: 0,
+        totalAmount: 0,
+        previouslyInvoicedAdvance: centsToEuros(prevAdvanceCents),
+        remainingAmount: 0,
+        isExempt: false,
+        vatLabel: '0,00 €'
+      };
+    }
+    effectiveInputCents = rawCents - prevAdvanceCents;
+  }
+
+  const isExempt = taxTreatment === TAX_TREATMENTS.EXEMPT;
+  const effectiveRate =
+    isExempt || taxTreatment === TAX_TREATMENTS.TAXABLE_ZERO
+      ? 0
+      : Number(vatRate);
+
+  if (!Number.isFinite(effectiveRate) || effectiveRate < 0 || effectiveRate > 100) {
+    return {
+      valid: false,
+      error: 'El tipo de IVA seleccionado no es válido.',
+      taxBase: 0,
+      vatRate: 0,
+      vatAmount: 0,
+      totalAmount: 0,
+      previouslyInvoicedAdvance: centsToEuros(prevAdvanceCents),
+      remainingAmount: 0,
+      isExempt,
+      vatLabel: isExempt ? 'Exento' : '0,00 €'
+    };
+  }
+
+  let baseCents = 0;
+  let vatCents = 0;
+  let totalCents = 0;
+
+  if (effectiveRate === 0) {
+    baseCents = effectiveInputCents;
+    vatCents = 0;
+    totalCents = effectiveInputCents;
+  } else if (pricingMode === PRICING_MODES.VAT_INCLUDED) {
+    totalCents = effectiveInputCents;
+    baseCents = roundCents(totalCents / (1 + effectiveRate / 100));
+    vatCents = totalCents - baseCents;
+  } else {
+    baseCents = effectiveInputCents;
+    vatCents = roundCents((baseCents * effectiveRate) / 100);
+    totalCents = baseCents + vatCents;
+  }
+
+  let remainingCents = 0;
+  if (bookingGrossTotal !== null && bookingGrossTotal !== undefined && bookingGrossTotal !== '') {
+    const bookingCents = eurosToCents(bookingGrossTotal);
+    if (!Number.isNaN(bookingCents) && bookingCents >= 0) {
+      const alreadyCovered =
+        invoiceKind === INVOICE_KINDS.FINAL
+          ? prevAdvanceCents + totalCents
+          : invoiceKind === INVOICE_KINDS.ADVANCE
+            ? prevAdvanceCents + totalCents
+            : totalCents;
+      remainingCents = Math.max(0, bookingCents - alreadyCovered);
+    }
+  }
+
+  const taxBase = centsToEuros(baseCents);
+  const vatAmount = centsToEuros(vatCents);
+  const totalAmount = centsToEuros(totalCents);
+
+  return {
+    valid: true,
+    error: null,
+    taxBase,
+    vatRate: effectiveRate,
+    vatAmount,
+    totalAmount,
+    previouslyInvoicedAdvance: centsToEuros(prevAdvanceCents),
+    remainingAmount: centsToEuros(remainingCents),
+    isExempt,
+    taxTreatment,
+    pricingMode,
+    vatLabel: isExempt ? 'Exento' : formatCurrencyES(vatAmount)
+  };
+}
+
+/**
+ * Calcula comisión estimada e ingreso neto informativos de una reserva de plataforma.
+ */
+export function getBookingEconomicSummary(booking) {
+  const grossCents = eurosToCents(booking?.totalAmount || 0);
+  const netCents = eurosToCents(booking?.netIncome ?? booking?.totalAmount ?? 0);
+  const depositCents = eurosToCents(booking?.deposit || 0);
+  const commissionCents = Math.max(0, grossCents - netCents);
+
+  return {
+    grossAmount: centsToEuros(Number.isNaN(grossCents) ? 0 : grossCents),
+    channelCommission: centsToEuros(Number.isNaN(commissionCents) ? 0 : commissionCents),
+    netIncome: centsToEuros(Number.isNaN(netCents) ? 0 : netCents),
+    deposit: centsToEuros(Number.isNaN(depositCents) ? 0 : depositCents)
+  };
+}
+
+/**
+ * Calcula el estado de facturación de una reserva exclusivamente a partir de facturas confirmadas (simuladas),
+ * evitando contabilizar borradores.
+ */
+export function getBookingInvoicingState(booking, issuedInvoices = []) {
+  const totalCents = eurosToCents(booking?.totalAmount || 0);
+  const depositCents = eurosToCents(booking?.deposit || 0);
+
+  let invoicedCents = 0;
+  let advanceInvoicedCents = 0;
+
+  for (const inv of issuedInvoices) {
+    if (inv.status === 'draft') continue;
+    if (inv.bookingId !== booking?.id) continue;
+    const invTotal = eurosToCents(inv.totalAmount || 0);
+    if (!Number.isNaN(invTotal) && invTotal > 0) {
+      invoicedCents += invTotal;
+      if (inv.invoiceKind === INVOICE_KINDS.ADVANCE) {
+        advanceInvoicedCents += invTotal;
+      }
+    }
+  }
+
+  const safeTotalCents = Number.isNaN(totalCents) ? 0 : totalCents;
+  const pendingCents = Math.max(0, safeTotalCents - invoicedCents);
+
+  let billingStatus = 'pending';
+  if (safeTotalCents > 0 && pendingCents === 0) {
+    billingStatus = 'invoiced';
+  } else if (invoicedCents > 0 && pendingCents > 0) {
+    billingStatus = 'partial';
+  }
+
+  return {
+    totalAmount: centsToEuros(safeTotalCents),
+    invoicedAmount: centsToEuros(invoicedCents),
+    pendingAmount: centsToEuros(pendingCents),
+    depositCollected: centsToEuros(Number.isNaN(depositCents) ? 0 : depositCents),
+    advanceInvoiced: centsToEuros(advanceInvoicedCents),
+    billingStatus
+  };
+}
+
+/**
+ * Evalúa si un borrador tiene todos los datos obligatorios para confirmación simulada.
+ */
+export function evaluateDraftCompleteness(draft) {
+  const missingFields = [];
+  if (!draft?.customer?.name?.trim()) {
+    missingFields.push('Nombre / Razón social');
+  }
+  if (draft?.invoiceFormat === INVOICE_FORMATS.COMPLETE) {
+    if (!draft?.customer?.taxId?.trim()) {
+      missingFields.push('NIF / NIE / CIF');
+    }
+    if (!draft?.customer?.address?.trim()) {
+      missingFields.push('Domicilio');
+    }
+  }
+  return {
+    isComplete: missingFields.length === 0,
+    missingFields
+  };
+}
+
+/**
+ * Calcula el resumen fiscal agregado y desglosado por alojamiento y tratamiento fiscal
+ * únicamente a partir de facturas emitidas (simuladas), excluyendo borradores.
+ * Criterio de imputación en simulación: fecha de emisión del documento (issueDate).
+ */
+export function computeFiscalSummary(issuedInvoices = [], { houseId = 'all', year = 'all', quarter = 'all' } = {}) {
+  const filtered = issuedInvoices.filter((inv) => {
+    if (inv.status === 'draft') return false;
+    if (houseId !== 'all' && inv.houseId !== houseId) return false;
+    const dateStr = inv.issueDate || inv.operationDate || '';
+    const invYear = dateStr.slice(0, 4);
+    const invMonth = Number(dateStr.slice(5, 7));
+    if (year !== 'all' && invYear !== String(year)) return false;
+    if (quarter !== 'all') {
+      const q = Math.ceil(invMonth / 3);
+      if (`Q${q}` !== quarter) return false;
+    }
+    return true;
+  });
+
+  let taxBaseCents = 0;
+  let taxableBaseCents = 0;
+  let vatCents = 0;
+  let totalCents = 0;
+  let exemptCents = 0;
+
+  const houseBuckets = {
+    gredos: { documentsCount: 0, taxableBaseCents: 0, vatCents: 0, exemptCents: 0, totalCents: 0 },
+    valles: { documentsCount: 0, taxableBaseCents: 0, vatCents: 0, exemptCents: 0, totalCents: 0 }
+  };
+
+  const treatmentBuckets = {
+    rate10: { label: 'Gravada — IVA 10 %', documentsCount: 0, baseCents: 0, vatCents: 0, totalCents: 0 },
+    rate21: { label: 'Gravada — IVA 21 %', documentsCount: 0, baseCents: 0, vatCents: 0, totalCents: 0 },
+    rate0: { label: 'Gravada — Tipo 0 %', documentsCount: 0, baseCents: 0, vatCents: 0, totalCents: 0 },
+    exempt: { label: 'Operaciones exentas de IVA', documentsCount: 0, baseCents: 0, vatCents: 0, totalCents: 0 }
+  };
+
+  for (const inv of filtered) {
+    const baseC = eurosToCents(inv.taxBase || 0);
+    const vatC = eurosToCents(inv.vatAmount || 0);
+    const totalC = eurosToCents(inv.totalAmount || 0);
+    const safeBase = Number.isNaN(baseC) ? 0 : baseC;
+    const safeVat = Number.isNaN(vatC) ? 0 : vatC;
+    const safeTotal = Number.isNaN(totalC) ? 0 : totalC;
+    const isExempt = inv.taxTreatment === TAX_TREATMENTS.EXEMPT;
+
+    taxBaseCents += safeBase;
+    vatCents += safeVat;
+    totalCents += safeTotal;
+
+    if (isExempt) {
+      exemptCents += safeBase;
+    } else {
+      taxableBaseCents += safeBase;
+    }
+
+    if (houseBuckets[inv.houseId]) {
+      const hb = houseBuckets[inv.houseId];
+      hb.documentsCount += 1;
+      hb.vatCents += safeVat;
+      hb.totalCents += safeTotal;
+      if (isExempt) {
+        hb.exemptCents += safeBase;
+      } else {
+        hb.taxableBaseCents += safeBase;
+      }
+    }
+
+    let tKey = 'rate10';
+    if (isExempt) {
+      tKey = 'exempt';
+    } else if (inv.taxTreatment === TAX_TREATMENTS.TAXABLE_ZERO || Number(inv.vatRate) === 0) {
+      tKey = 'rate0';
+    } else if (Number(inv.vatRate) === 21) {
+      tKey = 'rate21';
+    }
+    const tb = treatmentBuckets[tKey];
+    tb.documentsCount += 1;
+    tb.baseCents += safeBase;
+    tb.vatCents += safeVat;
+    tb.totalCents += safeTotal;
+  }
+
+  const byHouse = {};
+  for (const [k, hb] of Object.entries(houseBuckets)) {
+    byHouse[k] = {
+      documentsCount: hb.documentsCount,
+      taxableBase: centsToEuros(hb.taxableBaseCents),
+      vatAmount: centsToEuros(hb.vatCents),
+      exemptAmount: centsToEuros(hb.exemptCents),
+      totalAmount: centsToEuros(hb.totalCents)
+    };
+  }
+
+  const byTaxTreatment = {};
+  for (const [k, tb] of Object.entries(treatmentBuckets)) {
+    byTaxTreatment[k] = {
+      label: tb.label,
+      documentsCount: tb.documentsCount,
+      baseAmount: centsToEuros(tb.baseCents),
+      vatAmount: centsToEuros(tb.vatCents),
+      totalAmount: centsToEuros(tb.totalCents)
+    };
+  }
+
+  return {
+    imputationDateField: 'issueDate',
+    documentsCount: filtered.length,
+    taxBase: centsToEuros(taxBaseCents),
+    taxableBase: centsToEuros(taxableBaseCents),
+    vatAmount: centsToEuros(vatCents),
+    totalAmount: centsToEuros(totalCents),
+    exemptAmount: centsToEuros(exemptCents),
+    byHouse,
+    byTaxTreatment,
+    filteredInvoices: filtered
+  };
+}
