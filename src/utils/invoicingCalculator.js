@@ -14,8 +14,13 @@ export const PRICING_MODES = {
 export const TAX_TREATMENTS = {
   TAXABLE: 'taxable',
   TAXABLE_ZERO: 'taxable_zero',
-  EXEMPT: 'exempt'
+  EXEMPT: 'exempt',
+  NOT_SUBJECT: 'not_subject'
 };
+
+export const DEFAULT_SIMPLIFIED_LIMIT_EUR = 400;
+export const EXTENDED_SIMPLIFIED_LIMIT_EUR = 3000;
+export const TRANSITIONAL_VAT_START_DATE = '2026-12-01';
 
 export const INVOICE_KINDS = {
   ADVANCE: 'advance',
@@ -189,8 +194,9 @@ export function calculateInvoiceAmounts({
   }
 
   const isExempt = taxTreatment === TAX_TREATMENTS.EXEMPT;
+  const isNotSubject = taxTreatment === TAX_TREATMENTS.NOT_SUBJECT;
   const effectiveRate =
-    isExempt || taxTreatment === TAX_TREATMENTS.TAXABLE_ZERO
+    isExempt || isNotSubject || taxTreatment === TAX_TREATMENTS.TAXABLE_ZERO
       ? 0
       : Number(vatRate);
 
@@ -205,7 +211,8 @@ export function calculateInvoiceAmounts({
       previouslyInvoicedAdvance: centsToEuros(prevAdvanceCents),
       remainingAmount: 0,
       isExempt,
-      vatLabel: isExempt ? 'Exento' : '0,00 €'
+      isNotSubject,
+      vatLabel: isExempt ? 'Exento' : isNotSubject ? 'No sujeta' : '0,00 €'
     };
   }
 
@@ -290,9 +297,10 @@ export function calculateInvoiceAmounts({
     previouslyInvoicedAdvance: centsToEuros(prevAdvanceCents),
     remainingAmount: centsToEuros(remainingCents),
     isExempt,
+    isNotSubject,
     taxTreatment,
     pricingMode,
-    vatLabel: isExempt ? 'Exento' : formatCurrencyES(vatAmount)
+    vatLabel: isExempt ? 'Exento' : isNotSubject ? 'No sujeta' : formatCurrencyES(vatAmount)
   };
 }
 
@@ -421,6 +429,18 @@ export function evaluateDraftCompleteness(draft) {
       missingFields.push('Motivo de rectificación');
     }
   }
+  if (
+    draft?.taxTreatment === TAX_TREATMENTS.EXEMPT ||
+    draft?.taxTreatment === TAX_TREATMENTS.NOT_SUBJECT
+  ) {
+    if (!draft?.exemptionReason?.trim() || draft.exemptionReason.trim().length < 8) {
+      missingFields.push(
+        draft.taxTreatment === TAX_TREATMENTS.NOT_SUBJECT
+          ? 'Referencia normativa de no sujeción'
+          : 'Referencia normativa de exención'
+      );
+    }
+  }
   return {
     isComplete: missingFields.length === 0,
     missingFields
@@ -447,8 +467,9 @@ export function calculateRectificationAmounts({
   const curVatCents = eurosToCents(currentEffectiveVat || 0);
   const curTotalCents = eurosToCents(currentEffectiveTotal || 0);
   const isExempt = taxTreatment === TAX_TREATMENTS.EXEMPT;
+  const isNotSubject = taxTreatment === TAX_TREATMENTS.NOT_SUBJECT;
   const effVatRate =
-    taxTreatment === TAX_TREATMENTS.EXEMPT || taxTreatment === TAX_TREATMENTS.TAXABLE_ZERO
+    isExempt || isNotSubject || taxTreatment === TAX_TREATMENTS.TAXABLE_ZERO
       ? 0
       : Number(vatRate) || 0;
 
@@ -600,7 +621,12 @@ export function calculateRectificationAmounts({
     replacementVat: centsToEuros(replacementVatCents),
     replacementTotal: centsToEuros(replacementTotalCents),
     isExempt,
-    vatLabel: isExempt ? 'Exento' : formatCurrencyES(centsToEuros(deltaVatCents))
+    isNotSubject,
+    vatLabel: isExempt
+      ? 'Exento'
+      : isNotSubject
+        ? 'No sujeta'
+        : formatCurrencyES(centsToEuros(deltaVatCents))
   };
 }
 
@@ -658,7 +684,8 @@ export function computeFiscalSummary(
     rate10: { label: 'Gravada — IVA 10 %', documentsCount: 0, baseCents: 0, vatCents: 0, totalCents: 0 },
     rate21: { label: 'Gravada — IVA 21 %', documentsCount: 0, baseCents: 0, vatCents: 0, totalCents: 0 },
     rate0: { label: 'Gravada — Tipo 0 %', documentsCount: 0, baseCents: 0, vatCents: 0, totalCents: 0 },
-    exempt: { label: 'Operaciones exentas de IVA', documentsCount: 0, baseCents: 0, vatCents: 0, totalCents: 0 }
+    exempt: { label: 'Operaciones exentas de IVA', documentsCount: 0, baseCents: 0, vatCents: 0, totalCents: 0 },
+    notSubject: { label: 'Operaciones no sujetas a IVA', documentsCount: 0, baseCents: 0, vatCents: 0, totalCents: 0 }
   };
 
   const kindBuckets = {
@@ -685,6 +712,7 @@ export function computeFiscalSummary(
     const safeVat = Number.isNaN(vatC) ? 0 : vatC;
     const safeTotal = Number.isNaN(totalC) ? 0 : totalC;
     const isExempt = inv.taxTreatment === TAX_TREATMENTS.EXEMPT;
+    const isNotSubject = inv.taxTreatment === TAX_TREATMENTS.NOT_SUBJECT;
     const isRect = inv.invoiceKind === INVOICE_KINDS.RECTIFYING;
 
     taxBaseCents += safeBase;
@@ -697,7 +725,7 @@ export function computeFiscalSummary(
       positiveTotalCents += safeTotal;
     }
 
-    if (isExempt) {
+    if (isExempt || isNotSubject) {
       exemptCents += safeBase;
     } else {
       taxableBaseCents += safeBase;
@@ -708,7 +736,7 @@ export function computeFiscalSummary(
       hb.documentsCount += 1;
       hb.vatCents += safeVat;
       hb.totalCents += safeTotal;
-      if (isExempt) {
+      if (isExempt || isNotSubject) {
         hb.exemptCents += safeBase;
       } else {
         hb.taxableBaseCents += safeBase;
@@ -718,6 +746,8 @@ export function computeFiscalSummary(
     let tKey = 'rate10';
     if (isExempt) {
       tKey = 'exempt';
+    } else if (isNotSubject) {
+      tKey = 'notSubject';
     } else if (inv.taxTreatment === TAX_TREATMENTS.TAXABLE_ZERO || Number(inv.vatRate) === 0) {
       tKey = 'rate0';
     } else if (Number(inv.vatRate) === 21) {

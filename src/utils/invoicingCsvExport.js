@@ -9,8 +9,9 @@ const KIND_LABEL = {
 
 const TAX_LABEL = {
   [TAX_TREATMENTS.TAXABLE]: 'Gravada',
-  [TAX_TREATMENTS.TAXABLE_ZERO]: 'Tipo 0 %',
-  [TAX_TREATMENTS.EXEMPT]: 'Exenta'
+  [TAX_TREATMENTS.TAXABLE_ZERO]: 'Gravada tipo 0 %',
+  [TAX_TREATMENTS.EXEMPT]: 'Exenta',
+  [TAX_TREATMENTS.NOT_SUBJECT]: 'No sujeta'
 };
 
 const NUMERIC_ES_RE = /^-?\d+(,\d+)?$/;
@@ -67,6 +68,7 @@ export function buildIssuedInvoicesCsv(invoices, { getHouseName, getChannelName 
 
   const rows = (invoices || []).map((inv) => {
     const isExempt = inv.taxTreatment === TAX_TREATMENTS.EXEMPT;
+    const isNotSubject = inv.taxTreatment === TAX_TREATMENTS.NOT_SUBJECT;
     return [
       escapeCsvCell(inv.simNumber || ''),
       escapeCsvCell(formatDateES(inv.issueDate)),
@@ -79,9 +81,15 @@ export function buildIssuedInvoicesCsv(invoices, { getHouseName, getChannelName 
       escapeCsvCell(inv.customer?.taxId || ''),
       escapeCsvCell(inv.concept || ''),
       escapeCsvCell(TAX_LABEL[inv.taxTreatment] || inv.taxTreatment || ''),
-      isExempt ? escapeCsvCell('Exento') : escapeCsvCell(formatNumberES(inv.vatRate), { isNumeric: true }),
+      isExempt
+        ? escapeCsvCell('Exenta')
+        : isNotSubject
+          ? escapeCsvCell('No sujeta')
+          : escapeCsvCell(formatNumberES(inv.vatRate), { isNumeric: true }),
       escapeCsvCell(formatNumberES(inv.taxBase), { isNumeric: true }),
-      isExempt ? escapeCsvCell('0,00', { isNumeric: true }) : escapeCsvCell(formatNumberES(inv.vatAmount), { isNumeric: true }),
+      isExempt || isNotSubject
+        ? escapeCsvCell('0,00', { isNumeric: true })
+        : escapeCsvCell(formatNumberES(inv.vatAmount), { isNumeric: true }),
       escapeCsvCell(formatNumberES(inv.totalAmount), { isNumeric: true }),
       escapeCsvCell(inv.rectifiedDocumentNumber || ''),
       escapeCsvCell(inv.rectificationReason || ''),
@@ -141,7 +149,7 @@ export function buildFiscalSummaryCsv(
     }),
     '',
     row([t('DESGLOSE POR TIPO DE IVA'), t('Facturas'), t('Base (€)'), t('IVA (€)'), t('Total (€)')]),
-    ...['rate10', 'rate21', 'rate0', 'exempt'].map((k) => {
+    ...['rate10', 'rate21', 'rate0', 'exempt', 'notSubject'].map((k) => {
       const b = summary.byTaxTreatment?.[k] || {};
       return row([t(b.label || k), c(b.documentsCount), n(b.baseAmount), n(b.vatAmount), n(b.totalAmount)]);
     }),
@@ -164,4 +172,93 @@ export function buildFiscalSummaryCsv(
   ];
 
   return `\uFEFF${lines.join('\r\n')}`;
+}
+
+function splitSeriesAndSeq(fullNumber = '') {
+  const str = String(fullNumber || '').trim();
+  const idx = str.lastIndexOf('-');
+  if (idx === -1) return { series: '', number: str };
+  return { series: str.slice(0, idx), number: str.slice(idx + 1) };
+}
+
+/**
+ * Construye una exportación CSV independiente de Libro Registro de Facturas Expedidas
+ * conforme a los campos exigibles por los arts. 62 y 63 del Reglamento del IVA (RD 1624/1992).
+ * Protegida frente a interpretación de fórmulas en Excel. No es formato oficial de importación AEAT.
+ */
+export function buildVatRegisterCsv(invoices, { issuer = {}, getHouseName } = {}) {
+  const headers = [
+    'NIF Emisor',
+    'Nombre / Razón social Emisor',
+    'Serie',
+    'Número',
+    'Número completo',
+    'Fecha expedición',
+    'Fecha operación',
+    'NIF Destinatario',
+    'Nombre / Razón social Destinatario',
+    'Formato',
+    'Naturaleza operación',
+    'Alojamiento',
+    'Factura rectificada',
+    'Efecto rectificativa',
+    'Base imponible (€)',
+    'Tipo IVA (%)',
+    'Cuota IVA repercutida (€)',
+    'Total factura (€)',
+    'Tratamiento fiscal',
+    'Referencia normativa exención/no sujeción',
+    'Aviso'
+  ];
+
+  const rows = (invoices || []).map((inv) => {
+    const { series, number } = splitSeriesAndSeq(inv.simNumber);
+    const isExempt = inv.taxTreatment === TAX_TREATMENTS.EXEMPT;
+    const isNotSubject = inv.taxTreatment === TAX_TREATMENTS.NOT_SUBJECT;
+    const isRect = inv.invoiceKind === INVOICE_KINDS.RECTIFYING;
+    const invIssuer = inv.issuer && inv.issuer.taxId ? inv.issuer : issuer;
+
+    const rectEffect = isRect
+      ? Number(inv.totalAmount || 0) < 0
+        ? 'Minoración'
+        : Number(inv.totalAmount || 0) > 0
+          ? 'Incremento'
+          : 'Corrección sin efecto económico'
+      : '';
+
+    return [
+      escapeCsvCell(invIssuer?.taxId || ''),
+      escapeCsvCell(invIssuer?.name || ''),
+      escapeCsvCell(series),
+      escapeCsvCell(number),
+      escapeCsvCell(inv.simNumber || ''),
+      escapeCsvCell(formatDateES(inv.issueDate)),
+      escapeCsvCell(formatDateES(inv.operationDate)),
+      escapeCsvCell(inv.customer?.taxId || ''),
+      escapeCsvCell(inv.customer?.name || ''),
+      escapeCsvCell(inv.invoiceFormat === 'simplified' ? 'Simplificada' : 'Completa'),
+      escapeCsvCell(KIND_LABEL[inv.invoiceKind] || inv.invoiceKind || ''),
+      escapeCsvCell(getHouseName ? getHouseName(inv.houseId) : inv.houseId || ''),
+      escapeCsvCell(inv.rectifiedDocumentNumber || ''),
+      escapeCsvCell(rectEffect),
+      escapeCsvCell(formatNumberES(inv.taxBase), { isNumeric: true }),
+      isExempt
+        ? escapeCsvCell('Exenta')
+        : isNotSubject
+          ? escapeCsvCell('No sujeta')
+          : escapeCsvCell(formatNumberES(inv.vatRate), { isNumeric: true }),
+      isExempt || isNotSubject
+        ? escapeCsvCell('0,00', { isNumeric: true })
+        : escapeCsvCell(formatNumberES(inv.vatAmount), { isNumeric: true }),
+      escapeCsvCell(formatNumberES(inv.totalAmount), { isNumeric: true }),
+      escapeCsvCell(TAX_LABEL[inv.taxTreatment] || inv.taxTreatment || ''),
+      escapeCsvCell(inv.exemptionReason || ''),
+      escapeCsvCell(
+        'BORRADOR LIBRO REGISTRO IVA (STAGING) — SIN VALIDEZ FISCAL · Pendiente validación formato oficial AEAT'
+      )
+    ];
+  });
+
+  const body = [headers.map((h) => escapeCsvCell(h)).join(';'), ...rows.map((r) => r.join(';'))].join('\r\n');
+  return `\uFEFF${body}`;
 }

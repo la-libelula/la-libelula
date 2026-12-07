@@ -51,7 +51,7 @@ import {
   retryInvoicePdfApi,
   downloadInvoicesZipApi
 } from '../services/invoicingApi';
-import { buildIssuedInvoicesCsv, buildFiscalSummaryCsv } from '../utils/invoicingCsvExport';
+import { buildIssuedInvoicesCsv, buildFiscalSummaryCsv, buildVatRegisterCsv } from '../utils/invoicingCsvExport';
 import './Invoicing.css';
 
 const KIND_BADGE = {
@@ -695,6 +695,19 @@ const Invoicing = () => {
     const { summaryCsv, summaryCsvName } = buildSummaryCsvFiles();
     triggerCsvDownload(summaryCsv, summaryCsvName);
     showTemporaryFeedback('Exportado CSV de resumen fiscal desglosado (sin validez fiscal).', 3500);
+  };
+
+  const handleExportVatRegisterCsv = () => {
+    const tag = getSummaryPeriodTag();
+    const csv = buildVatRegisterCsv(fiscalSummary.filteredInvoices, {
+      issuer: fiscalConfig?.issuer || {},
+      getHouseName
+    });
+    triggerCsvDownload(csv, `libro-registro-iva-prueba-${tag}.csv`);
+    showTemporaryFeedback(
+      `Exportado borrador CSV de Libro Registro de Facturas Expedidas (${fiscalSummary.documentsCount} facturas, sin validez fiscal).`,
+      4000
+    );
   };
 
   const handleDownloadSummaryZip = async () => {
@@ -2033,6 +2046,28 @@ const Invoicing = () => {
                 </button>
                 <button
                   type="button"
+                  onClick={handleExportVatRegisterCsv}
+                  disabled={fiscalSummary.documentsCount === 0}
+                  data-testid="summary-export-vat-register-csv-btn"
+                  style={{
+                    padding: '0.46rem 0.8rem',
+                    borderRadius: 'var(--radius-sm)',
+                    border: '1px solid var(--color-primary)',
+                    backgroundColor: 'white',
+                    color: 'var(--color-primary)',
+                    fontWeight: 700,
+                    fontSize: '0.79rem',
+                    cursor: fiscalSummary.documentsCount === 0 ? 'not-allowed' : 'pointer',
+                    opacity: fiscalSummary.documentsCount === 0 ? 0.55 : 1,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '0.35rem'
+                  }}
+                >
+                  <FileSpreadsheet size={14} /> CSV Libro Registro IVA
+                </button>
+                <button
+                  type="button"
                   onClick={handleDownloadSummaryZip}
                   disabled={isDownloadingSummaryZip || fiscalSummary.documentsCount === 0}
                   data-testid="summary-download-zip-btn"
@@ -2155,13 +2190,18 @@ const Invoicing = () => {
                     </tr>
                   </thead>
                   <tbody>
-                    {['rate10', 'rate21', 'rate0', 'exempt'].map((tKey) => {
+                    {['rate10', 'rate21', 'rate0', 'exempt', 'notSubject'].map((tKey) => {
                       const row = fiscalSummary.byTaxTreatment[tKey];
+                      if (!row) return null;
                       return (
                         <tr key={tKey} style={{ borderBottom: '1px solid var(--color-border-light)' }}>
                           <td style={{ padding: '0.5rem 0.4rem', fontWeight: 600 }}>{row.label} ({row.documentsCount})</td>
                           <td style={{ textAlign: 'right', padding: '0.5rem 0.4rem' }}><span className="inv-money">{formatCurrencyES(row.baseAmount)}</span></td>
-                          <td style={{ textAlign: 'right', padding: '0.5rem 0.4rem' }}><span className="inv-money">{tKey === 'exempt' ? 'Exento' : formatCurrencyES(row.vatAmount)}</span></td>
+                          <td style={{ textAlign: 'right', padding: '0.5rem 0.4rem' }}>
+                            <span className="inv-money">
+                              {tKey === 'exempt' ? 'Exenta' : tKey === 'notSubject' ? 'No sujeta' : formatCurrencyES(row.vatAmount)}
+                            </span>
+                          </td>
                           <td style={{ textAlign: 'right', padding: '0.5rem 0.4rem', fontWeight: 700 }}><span className="inv-money">{formatCurrencyES(row.totalAmount)}</span></td>
                         </tr>
                       );

@@ -21,6 +21,8 @@ import {
   INVOICE_FORMATS,
   RECTIFICATION_MODES,
   RECTIFICATION_TYPES,
+  DEFAULT_SIMPLIFIED_LIMIT_EUR,
+  TRANSITIONAL_VAT_START_DATE,
   calculateInvoiceAmounts,
   calculateRectificationAmounts,
   getBookingEconomicSummary,
@@ -109,15 +111,14 @@ const InvoicePrepModal = ({
   const [taxOption, setTaxOption] = useState(() => {
     const src = initialDraft || origDoc;
     if (src?.taxTreatment === TAX_TREATMENTS.EXEMPT) return 'exempt';
+    if (src?.taxTreatment === TAX_TREATMENTS.NOT_SUBJECT) return 'not_subject';
     if (src?.taxTreatment === TAX_TREATMENTS.TAXABLE_ZERO) return '0';
     if (src?.vatRate === 21) return '21';
     if (src?.vatRate === 10) return '10';
     return fiscalConfig?.defaults?.taxOption || '10';
   });
   const [exemptionReason, setExemptionReason] = useState(
-    initialDraft?.exemptionReason ||
-      origDoc?.exemptionReason ||
-      'Operación exenta de IVA (pendiente de texto legal definitivo de gestoría).'
+    initialDraft?.exemptionReason || origDoc?.exemptionReason || ''
   );
 
   const [amountInput, setAmountInput] = useState(() => {
@@ -256,10 +257,31 @@ const InvoicePrepModal = ({
   const taxTreatment =
     taxOption === 'exempt'
       ? TAX_TREATMENTS.EXEMPT
-      : taxOption === '0'
-        ? TAX_TREATMENTS.TAXABLE_ZERO
-        : TAX_TREATMENTS.TAXABLE;
+      : taxOption === 'not_subject'
+        ? TAX_TREATMENTS.NOT_SUBJECT
+        : taxOption === '0'
+          ? TAX_TREATMENTS.TAXABLE_ZERO
+          : TAX_TREATMENTS.TAXABLE;
   const vatRate = taxOption === '21' ? 21 : taxOption === '10' ? 10 : 0;
+
+  const simplifiedLimitEur =
+    Number(fiscalConfig?.defaults?.simplifiedLimitEur) === 3000
+      ? 3000
+      : DEFAULT_SIMPLIFIED_LIMIT_EUR;
+
+  const hasTransitionalPreDecPayment = useMemo(() => {
+    if (!checkInVal || checkInVal < TRANSITIONAL_VAT_START_DATE) return false;
+    if (invoiceKind === INVOICE_KINDS.ADVANCE && paymentDate && paymentDate < TRANSITIONAL_VAT_START_DATE) {
+      return true;
+    }
+    return (booking?.payments || []).some(
+      (p) =>
+        p.movementType === 'payment' &&
+        !p.isReversed &&
+        p.paymentDate &&
+        p.paymentDate < TRANSITIONAL_VAT_START_DATE
+    );
+  }, [booking, checkInVal, invoiceKind, paymentDate]);
 
   const calc = useMemo(() => {
     if (isRectifying) {
@@ -347,6 +369,30 @@ const InvoicePrepModal = ({
     if (!calc.valid) {
       errors.amount = calc.error;
       missingLabels.push(calc.error);
+    }
+    if (strictForSim && issueDate && issueDate > todayISO) {
+      errors.issueDate = 'No se permiten fechas de expedición futuras.';
+      missingLabels.push('Fecha de emisión no futura');
+    }
+    if (
+      !isRectifying &&
+      invoiceFormat === INVOICE_FORMATS.SIMPLIFIED &&
+      strictForSim &&
+      calc.totalAmount > simplifiedLimitEur + 0.001
+    ) {
+      errors.invoiceFormat = `El importe (${formatCurrencyES(calc.totalAmount)}) supera el límite de factura simplificada (${formatCurrencyES(simplifiedLimitEur)}). Cambia a Factura completa.`;
+      missingLabels.push('Factura completa obligatoria');
+    }
+    if (
+      (taxTreatment === TAX_TREATMENTS.EXEMPT || taxTreatment === TAX_TREATMENTS.NOT_SUBJECT) &&
+      strictForSim &&
+      (!exemptionReason.trim() || exemptionReason.trim().length < 8)
+    ) {
+      errors.exemptionReason =
+        taxTreatment === TAX_TREATMENTS.NOT_SUBJECT
+          ? 'Indica la referencia normativa que justifica la no sujeción al IVA.'
+          : 'Indica la referencia normativa que justifica la exención de IVA.';
+      missingLabels.push('Referencia normativa obligatoria');
     }
     if (!isRectifying && invoiceKind === INVOICE_KINDS.ADVANCE && strictForSim && !sourcePaymentId && eligibleAdvancePayments.length > 0) {
       errors.sourcePayment = 'Selecciona el cobro recibido que corresponde a este anticipo.';
@@ -474,7 +520,10 @@ const InvoicePrepModal = ({
       pricingMode,
       taxTreatment,
       vatRate: calc.vatRate,
-      exemptionReason: taxTreatment === TAX_TREATMENTS.EXEMPT ? exemptionReason : '',
+      exemptionReason:
+        taxTreatment === TAX_TREATMENTS.EXEMPT || taxTreatment === TAX_TREATMENTS.NOT_SUBJECT
+          ? exemptionReason.trim()
+          : '',
       concept:
         concept.trim() ||
         buildDefaultInvoiceConcept({
@@ -876,6 +925,40 @@ const InvoicePrepModal = ({
                       Esta reserva carece de importe económico registrado (0,00 €). Introduce el importe total mediante el campo de importe (opción «Editar») para preparar una factura íntegra.
                     </div>
                   )}
+                  {Number(nightsVal) > 30 && (
+                    <div
+                      data-testid="over-30-nights-notice"
+                      style={{
+                        marginTop: '0.55rem',
+                        padding: '0.5rem 0.7rem',
+                        borderRadius: 'var(--radius-sm)',
+                        backgroundColor: '#fffbeb',
+                        border: '1px solid #fcd34d',
+                        color: '#92400e',
+                        fontSize: '0.78rem',
+                        fontWeight: 600
+                      }}
+                    >
+                      Estancia superior a 30 noches ({nightsVal} noches): revisa con gestoría si corresponde exención de IVA conforme al RD-ley 29/2026. No se aplica exención automáticamente.
+                    </div>
+                  )}
+                  {hasTransitionalPreDecPayment && (
+                    <div
+                      data-testid="transitional-regime-notice"
+                      style={{
+                        marginTop: '0.55rem',
+                        padding: '0.55rem 0.75rem',
+                        borderRadius: 'var(--radius-sm)',
+                        backgroundColor: '#fef2f2',
+                        border: '1px solid #fca5a5',
+                        color: '#991b1b',
+                        fontSize: '0.78rem',
+                        fontWeight: 600
+                      }}
+                    >
+                      Aviso de régimen transitorio (RD-ley 29/2026): esta reserva tiene cobros anteriores al 01/12/2026 para una estancia posterior. Revisa el tratamiento fiscal con la gestoría antes de aplicar el 10 % de IVA a cobros previos a esa fecha.
+                    </div>
+                  )}
                   {hasConfirmedAdvances && (
                     <div
                       data-testid="existing-advances-final-notice"
@@ -1085,11 +1168,60 @@ const InvoicePrepModal = ({
                     >
                       <option value="10">Gravada — IVA 10 %</option>
                       <option value="21">Gravada — IVA 21 %</option>
-                      <option value="0">Gravada — Tipo 0 %</option>
-                      <option value="exempt">Operación exenta de IVA</option>
+                      <option value="0">Gravada — Tipo 0 % (no sustituye exención)</option>
+                      <option value="exempt">Operación exenta de IVA (requiere referencia)</option>
+                      <option value="not_subject">Operación no sujeta a IVA (requiere referencia)</option>
                     </select>
                   </div>
                 </div>
+
+                {/* Aviso de límite de factura simplificada (art. 4 RD 1619/2012) */}
+                {!isRectifying &&
+                  invoiceFormat === INVOICE_FORMATS.SIMPLIFIED &&
+                  calc.totalAmount > simplifiedLimitEur + 0.001 && (
+                    <div
+                      data-testid="simplified-limit-warning"
+                      style={{
+                        backgroundColor: '#fffbeb',
+                        border: '1.5px solid #f59e0b',
+                        borderRadius: 'var(--radius-sm)',
+                        padding: '0.68rem 0.85rem',
+                        marginBottom: '0.75rem',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: '0.6rem',
+                        flexWrap: 'wrap',
+                        fontSize: '0.79rem',
+                        color: '#92400e',
+                        fontWeight: 600
+                      }}
+                    >
+                      <span>
+                        El importe ({formatCurrencyES(calc.totalAmount)}) supera el límite vigente de factura simplificada ({formatCurrencyES(simplifiedLimitEur)} IVA incluido). Corresponde emitir Factura completa.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setInvoiceFormat(INVOICE_FORMATS.COMPLETE);
+                          clearFieldError('invoiceFormat');
+                        }}
+                        data-testid="switch-to-complete-btn"
+                        style={{
+                          padding: '0.38rem 0.72rem',
+                          borderRadius: 'var(--radius-sm)',
+                          border: 'none',
+                          backgroundColor: headerBg,
+                          color: 'white',
+                          fontWeight: 700,
+                          fontSize: '0.77rem',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        Cambiar a factura completa
+                      </button>
+                    </div>
+                  )}
 
                 {/* Selector de cobro efectivo para Factura de Anticipo (F4.3) */}
                 {!isRectifying && invoiceKind === INVOICE_KINDS.ADVANCE && (
@@ -1255,7 +1387,22 @@ const InvoicePrepModal = ({
 
                   <div>
                     <label style={labelStyle} htmlFor="inv-issue-date">Fecha de emisión</label>
-                    <input id="inv-issue-date" type="date" value={issueDate} onChange={(e) => setIssueDate(e.target.value)} style={inputStyle} />
+                    <input
+                      id="inv-issue-date"
+                      type="date"
+                      max={todayISO}
+                      value={issueDate}
+                      onChange={(e) => {
+                        setIssueDate(e.target.value);
+                        clearFieldError('issueDate');
+                      }}
+                      style={getFieldStyle('issueDate')}
+                    />
+                    {fieldErrors.issueDate && (
+                      <div style={{ fontSize: '0.73rem', color: '#dc2626', marginTop: '0.2rem' }}>
+                        {fieldErrors.issueDate}
+                      </div>
+                    )}
                   </div>
 
                   <div>
@@ -1279,16 +1426,34 @@ const InvoicePrepModal = ({
                   />
                 </div>
 
-                {taxOption === 'exempt' && (
+                {(taxOption === 'exempt' || taxOption === 'not_subject') && (
                   <div style={{ marginBottom: '0.75rem' }}>
-                    <label style={labelStyle} htmlFor="inv-exempt-reason">Motivo legal de exención</label>
+                    <label style={labelStyle} htmlFor="inv-exempt-reason">
+                      {taxOption === 'not_subject'
+                        ? 'Referencia normativa de operación no sujeta'
+                        : 'Referencia normativa de exención de IVA'}{' '}
+                      <span style={{ color: '#dc2626' }}>*</span>
+                    </label>
                     <input
                       id="inv-exempt-reason"
                       type="text"
                       value={exemptionReason}
-                      onChange={(e) => setExemptionReason(e.target.value)}
-                      style={inputStyle}
+                      placeholder={
+                        taxOption === 'not_subject'
+                          ? 'Ej.: Operación no sujeta conforme al art. 7 / art. 78.Tres.1.º Ley 37/1992 (LIVA)'
+                          : 'Ej.: Operación exenta conforme al art. 20.Uno.23.º Ley 37/1992 (LIVA)'
+                      }
+                      onChange={(e) => {
+                        setExemptionReason(e.target.value);
+                        clearFieldError('exemptionReason');
+                      }}
+                      style={getFieldStyle('exemptionReason')}
                     />
+                    {fieldErrors.exemptionReason && (
+                      <div style={{ fontSize: '0.73rem', color: '#dc2626', marginTop: '0.2rem' }}>
+                        {fieldErrors.exemptionReason}
+                      </div>
+                    )}
                   </div>
                 )}
 

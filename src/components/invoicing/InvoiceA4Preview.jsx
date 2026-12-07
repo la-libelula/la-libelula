@@ -272,23 +272,29 @@ const InvoiceA4Preview = ({
         <table className="inv-a4-table">
           <thead>
             <tr style={{ backgroundColor: primary, color: '#ffffff' }}>
-              <th style={{ textAlign: 'left', padding: '0.68rem 0.8rem', fontWeight: 700, fontSize: '0.76rem', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+              <th style={{ textAlign: 'left', padding: '0.68rem 0.7rem', fontWeight: 700, fontSize: '0.74rem', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
                 Concepto
               </th>
-              <th style={{ textAlign: 'right', padding: '0.68rem 0.8rem', fontWeight: 700, fontSize: '0.76rem', textTransform: 'uppercase', letterSpacing: '0.04em', whiteSpace: 'nowrap' }}>
+              <th style={{ textAlign: 'right', padding: '0.68rem 0.55rem', fontWeight: 700, fontSize: '0.74rem', textTransform: 'uppercase', letterSpacing: '0.04em', whiteSpace: 'nowrap' }}>
+                Cant.
+              </th>
+              <th style={{ textAlign: 'right', padding: '0.68rem 0.65rem', fontWeight: 700, fontSize: '0.74rem', textTransform: 'uppercase', letterSpacing: '0.04em', whiteSpace: 'nowrap' }}>
+                P. unit. (sin IVA)
+              </th>
+              <th style={{ textAlign: 'right', padding: '0.68rem 0.65rem', fontWeight: 700, fontSize: '0.74rem', textTransform: 'uppercase', letterSpacing: '0.04em', whiteSpace: 'nowrap' }}>
                 Base imponible
               </th>
-              <th style={{ textAlign: 'right', padding: '0.68rem 0.8rem', fontWeight: 700, fontSize: '0.76rem', textTransform: 'uppercase', letterSpacing: '0.04em', whiteSpace: 'nowrap' }}>
+              <th style={{ textAlign: 'right', padding: '0.68rem 0.65rem', fontWeight: 700, fontSize: '0.74rem', textTransform: 'uppercase', letterSpacing: '0.04em', whiteSpace: 'nowrap' }}>
                 IVA
               </th>
-              <th style={{ textAlign: 'right', padding: '0.68rem 0.8rem', fontWeight: 700, fontSize: '0.76rem', textTransform: 'uppercase', letterSpacing: '0.04em', whiteSpace: 'nowrap' }}>
+              <th style={{ textAlign: 'right', padding: '0.68rem 0.7rem', fontWeight: 700, fontSize: '0.74rem', textTransform: 'uppercase', letterSpacing: '0.04em', whiteSpace: 'nowrap' }}>
                 Total
               </th>
             </tr>
           </thead>
           <tbody>
             <tr style={{ backgroundColor: '#ffffff' }}>
-              <td style={{ padding: '0.95rem 0.8rem', lineHeight: 1.5, color: 'var(--color-text)' }}>
+              <td style={{ padding: '0.95rem 0.7rem', lineHeight: 1.5, color: 'var(--color-text)' }}>
                 <div style={{ fontWeight: 600 }}>{concept}</div>
                 {invoiceKind === INVOICE_KINDS.FINAL && calc.previouslyInvoicedAdvance > 0 && (
                   <div style={{ fontSize: '0.78rem', color: 'var(--color-text-muted)', marginTop: '0.35rem', lineHeight: 1.5 }}>
@@ -313,25 +319,33 @@ const InvoiceA4Preview = ({
                     )}
                   </div>
                 )}
-                {calc.isExempt && exemptionReason && (
+                {(calc.isExempt || calc.isNotSubject) && exemptionReason && (
                   <div style={{ fontSize: '0.77rem', color: '#92400e', marginTop: '0.32rem' }}>
                     {exemptionReason}
                   </div>
                 )}
               </td>
-              <td style={{ textAlign: 'right', padding: '0.95rem 0.8rem', verticalAlign: 'top', fontWeight: 600 }}>
+              <td style={{ textAlign: 'right', padding: '0.95rem 0.55rem', verticalAlign: 'top', color: 'var(--color-text-muted)' }}>
+                1
+              </td>
+              <td style={{ textAlign: 'right', padding: '0.95rem 0.65rem', verticalAlign: 'top' }}>
                 <span className="inv-money">{formatCurrencyES(calc.taxBase)}</span>
               </td>
-              <td style={{ textAlign: 'right', padding: '0.95rem 0.8rem', verticalAlign: 'top', whiteSpace: 'nowrap', color: 'var(--color-text-muted)' }}>
+              <td style={{ textAlign: 'right', padding: '0.95rem 0.65rem', verticalAlign: 'top', fontWeight: 600 }}>
+                <span className="inv-money">{formatCurrencyES(calc.taxBase)}</span>
+              </td>
+              <td style={{ textAlign: 'right', padding: '0.95rem 0.65rem', verticalAlign: 'top', whiteSpace: 'nowrap', color: 'var(--color-text-muted)' }}>
                 {calc.isExempt ? (
-                  'Exento'
+                  'Exenta'
+                ) : calc.isNotSubject ? (
+                  'No sujeta'
                 ) : (
                   <>
                     {calc.vatRate} % (<strong className="inv-money" style={{ color: 'var(--color-text)' }}>{formatCurrencyES(calc.vatAmount)}</strong>)
                   </>
                 )}
               </td>
-              <td style={{ textAlign: 'right', padding: '0.95rem 0.8rem', verticalAlign: 'top', fontWeight: 800, color: primary }}>
+              <td style={{ textAlign: 'right', padding: '0.95rem 0.7rem', verticalAlign: 'top', fontWeight: 800, color: primary }}>
                 <span className="inv-money">{formatCurrencyES(calc.totalAmount)}</span>
               </td>
             </tr>
@@ -357,7 +371,9 @@ const InvoiceA4Preview = ({
               <strong className="inv-money" style={{ color: 'var(--color-text)' }}>{formatCurrencyES(calc.taxBase)}</strong>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.75rem' }}>
-              <span style={{ color: 'var(--color-text-muted)' }}>IVA ({calc.isExempt ? 'Exento' : `${calc.vatRate} %`})</span>
+              <span style={{ color: 'var(--color-text-muted)' }}>
+                IVA ({calc.isExempt ? 'Exenta' : calc.isNotSubject ? 'No sujeta' : `${calc.vatRate} %`})
+              </span>
               <strong className="inv-money" style={{ color: 'var(--color-text)' }}>{calc.vatLabel}</strong>
             </div>
           </div>
