@@ -19,7 +19,10 @@ import {
   TAX_TREATMENTS,
   INVOICE_KINDS,
   INVOICE_FORMATS,
+  RECTIFICATION_MODES,
+  RECTIFICATION_TYPES,
   calculateInvoiceAmounts,
+  calculateRectificationAmounts,
   getBookingEconomicSummary,
   formatCurrencyES,
   formatDateES,
@@ -32,6 +35,8 @@ const InvoicePrepModal = ({
   isOpen,
   booking,
   initialDraft = null,
+  rectifyingInvoice = null,
+  rectifiableSummary = null,
   readOnlyPreview = false,
   invoicedAdvanceFromHistory = 0,
   fiscalConfig = MOCK_FISCAL_CONFIG_DEFAULT,
@@ -39,104 +44,209 @@ const InvoicePrepModal = ({
   onSaveDraft,
   onConfirmSimulation
 }) => {
+  const isRectifying = Boolean(
+    rectifyingInvoice || initialDraft?.invoiceKind === INVOICE_KINDS.RECTIFYING
+  );
+  const origDoc = rectifyingInvoice || null;
+  const effBase = rectifiableSummary?.base ?? origDoc?.taxBase ?? 0;
+  const effVat = rectifiableSummary?.vat ?? origDoc?.vatAmount ?? 0;
+  const effTotal = rectifiableSummary?.total ?? origDoc?.totalAmount ?? 0;
+  const rectCount = rectifiableSummary?.count ?? 0;
+
   const todayISO = new Date().toISOString().split('T')[0];
-  const houseId = initialDraft?.houseId || booking?.houseId || 'gredos';
+  const houseId = initialDraft?.houseId || origDoc?.houseId || booking?.houseId || 'gredos';
   const houseObj = HOUSES.find((h) => h.id === houseId) || HOUSES[0];
   const accommodation =
     fiscalConfig?.accommodations?.[houseId] ||
     MOCK_FISCAL_CONFIG_DEFAULT.accommodations[houseId] ||
     MOCK_FISCAL_CONFIG_DEFAULT.accommodations.gredos;
-  const channelId = initialDraft?.channelId || booking?.channelId || 'direct';
+  const channelId = initialDraft?.channelId || origDoc?.channelId || booking?.channelId || 'direct';
   const channelObj = CHANNELS.find((c) => c.id === channelId) || { name: channelId };
 
-  const initialAdvance =
-    initialDraft?.previouslyInvoicedAdvance !== undefined
-      ? Number(initialDraft.previouslyInvoicedAdvance)
+  // Fuente única de verdad: anticipos efectivamente facturados (nunca borradores ni cobros sin facturar)
+  const authoritativeAdvanceInvoiced = isRectifying
+    ? 0
+    : readOnlyPreview && initialDraft?.previouslyInvoicedAdvance !== undefined
+      ? Number(initialDraft.previouslyInvoicedAdvance || 0)
       : Number(invoicedAdvanceFromHistory || 0);
 
-  const defaultKind =
-    initialDraft?.invoiceKind ||
-    (initialAdvance > 0 ? INVOICE_KINDS.FINAL : INVOICE_KINDS.FULL);
+  const hasConfirmedAdvances = !isRectifying && authoritativeAdvanceInvoiced > 0;
+
+  const defaultKind = isRectifying
+    ? INVOICE_KINDS.RECTIFYING
+    : initialDraft?.invoiceKind &&
+        !(hasConfirmedAdvances && initialDraft.invoiceKind === INVOICE_KINDS.FULL)
+      ? initialDraft.invoiceKind
+      : hasConfirmedAdvances
+        ? INVOICE_KINDS.FINAL
+        : INVOICE_KINDS.FULL;
 
   const [showPreview, setShowPreview] = useState(Boolean(readOnlyPreview));
   const [showIssuerEdit, setShowIssuerEdit] = useState(false);
 
   const [invoiceKind, setInvoiceKind] = useState(defaultKind);
+  const [rectificationMode, setRectificationMode] = useState(
+    initialDraft?.rectificationMode || RECTIFICATION_MODES.DIFFERENCES
+  );
+  const [rectificationType, setRectificationType] = useState(
+    initialDraft?.rectificationType || RECTIFICATION_TYPES.PARTIAL_REDUCTION
+  );
+  const [rectificationReason, setRectificationReason] = useState(
+    initialDraft?.rectificationReason || ''
+  );
   const [invoiceFormat, setInvoiceFormat] = useState(
-    initialDraft?.invoiceFormat || fiscalConfig?.defaults?.invoiceFormat || INVOICE_FORMATS.COMPLETE
+    initialDraft?.invoiceFormat ||
+      origDoc?.invoiceFormat ||
+      fiscalConfig?.defaults?.invoiceFormat ||
+      INVOICE_FORMATS.COMPLETE
   );
   const [pricingMode, setPricingMode] = useState(
-    initialDraft?.pricingMode || fiscalConfig?.defaults?.pricingMode || PRICING_MODES.VAT_INCLUDED
+    initialDraft?.pricingMode ||
+      origDoc?.pricingMode ||
+      fiscalConfig?.defaults?.pricingMode ||
+      PRICING_MODES.VAT_INCLUDED
   );
   const [taxOption, setTaxOption] = useState(() => {
-    if (initialDraft?.taxTreatment === TAX_TREATMENTS.EXEMPT) return 'exempt';
-    if (initialDraft?.taxTreatment === TAX_TREATMENTS.TAXABLE_ZERO) return '0';
-    if (initialDraft?.vatRate === 21) return '21';
-    if (initialDraft?.vatRate === 10) return '10';
+    const src = initialDraft || origDoc;
+    if (src?.taxTreatment === TAX_TREATMENTS.EXEMPT) return 'exempt';
+    if (src?.taxTreatment === TAX_TREATMENTS.TAXABLE_ZERO) return '0';
+    if (src?.vatRate === 21) return '21';
+    if (src?.vatRate === 10) return '10';
     return fiscalConfig?.defaults?.taxOption || '10';
   });
   const [exemptionReason, setExemptionReason] = useState(
     initialDraft?.exemptionReason ||
+      origDoc?.exemptionReason ||
       'Operación exenta de IVA (pendiente de texto legal definitivo de gestoría).'
   );
 
   const [amountInput, setAmountInput] = useState(() => {
     if (initialDraft?.amountInput !== undefined) return String(initialDraft.amountInput);
+    if (isRectifying) return '';
     if (initialDraft?.totalAmount !== undefined) return String(initialDraft.totalAmount);
     if (booking?.totalAmount !== undefined) return String(booking.totalAmount);
     return '0';
   });
-  const [isAmountLocked, setIsAmountLocked] = useState(true);
+  const [isAmountLocked, setIsAmountLocked] = useState(() => {
+    if (isRectifying) return false;
+    const initialVal =
+      initialDraft?.amountInput !== undefined
+        ? Number(initialDraft.amountInput)
+        : initialDraft?.totalAmount !== undefined
+          ? Number(initialDraft.totalAmount)
+          : Number(booking?.totalAmount || 0);
+    return initialVal > 0;
+  });
 
-  const [previouslyInvoicedAdvance, setPreviouslyInvoicedAdvance] = useState(String(initialAdvance));
+  const [previouslyInvoicedAdvance] = useState(String(authoritativeAdvanceInvoiced));
+  const eligibleAdvancePayments = useMemo(
+    () =>
+      (booking?.payments || []).filter(
+        (p) =>
+          p.movementType === 'payment' &&
+          p.paymentScope === 'gross_customer' &&
+          !p.isReversed &&
+          !p.invoicedDocumentId
+      ),
+    [booking]
+  );
+  const [sourcePaymentId, setSourcePaymentId] = useState(initialDraft?.sourcePaymentId || '');
+  const priorAdvancesList = useMemo(
+    () =>
+      Array.isArray(initialDraft?.priorAdvances) && initialDraft.priorAdvances.length > 0
+        ? initialDraft.priorAdvances
+        : Array.isArray(booking?.advanceInvoices)
+          ? booking.advanceInvoices
+          : [],
+    [initialDraft, booking]
+  );
 
-  const checkInVal = initialDraft?.checkIn || booking?.checkIn || '';
-  const checkOutVal = initialDraft?.checkOut || booking?.checkOut || '';
-  const nightsVal = initialDraft?.nights || booking?.nights || 1;
+  const checkInVal = initialDraft?.checkIn || origDoc?.checkIn || booking?.checkIn || '';
+  const checkOutVal = initialDraft?.checkOut || origDoc?.checkOut || booking?.checkOut || '';
+  const nightsVal = initialDraft?.nights || origDoc?.nights || booking?.nights || 1;
 
   // F1-MEJ-002: Proponer fecha actual de emisión y mantener separada la fecha de operación
   const [issueDate, setIssueDate] = useState(initialDraft?.issueDate || todayISO);
   const [operationDate, setOperationDate] = useState(
-    initialDraft?.operationDate || checkInVal || todayISO
+    initialDraft?.operationDate || origDoc?.operationDate || checkInVal || todayISO
   );
   const [paymentDate, setPaymentDate] = useState(
-    initialDraft?.paymentDate || checkInVal || todayISO
+    initialDraft?.paymentDate || origDoc?.paymentDate || checkInVal || todayISO
   );
 
   const [conceptEdited, setConceptEdited] = useState(Boolean(initialDraft?.concept));
-  const [concept, setConcept] = useState(
-    () =>
-      initialDraft?.concept ||
-      buildDefaultInvoiceConcept({
-        houseName: accommodation.commercialName,
-        checkIn: checkInVal,
-        checkOut: checkOutVal,
-        nights: nightsVal,
-        invoiceKind: defaultKind
-      })
-  );
+  const [concept, setConcept] = useState(() => {
+    if (initialDraft?.concept) return initialDraft.concept;
+    if (isRectifying && origDoc?.simNumber) {
+      return `Rectificación de factura ${origDoc.simNumber} (${accommodation.commercialName}).`;
+    }
+    return buildDefaultInvoiceConcept({
+      houseName: accommodation.commercialName,
+      checkIn: checkInVal,
+      checkOut: checkOutVal,
+      nights: nightsVal,
+      invoiceKind: defaultKind
+    });
+  });
 
   const [issuer, setIssuer] = useState(() => ({
     ...MOCK_FISCAL_CONFIG_DEFAULT.issuer,
     ...(fiscalConfig?.issuer || {}),
+    ...(origDoc?.issuer || {}),
     ...(initialDraft?.issuer || {})
   }));
 
   const [customer, setCustomer] = useState(() => ({
-    name: initialDraft?.customer?.name ?? booking?.customerDefaults?.name ?? booking?.guestName ?? '',
-    taxId: initialDraft?.customer?.taxId ?? booking?.customerDefaults?.taxId ?? '',
-    address: initialDraft?.customer?.address ?? booking?.customerDefaults?.address ?? '',
-    postalCode: initialDraft?.customer?.postalCode ?? booking?.customerDefaults?.postalCode ?? '',
-    city: initialDraft?.customer?.city ?? booking?.customerDefaults?.city ?? '',
-    province: initialDraft?.customer?.province ?? booking?.customerDefaults?.province ?? '',
-    country: initialDraft?.customer?.country ?? booking?.customerDefaults?.country ?? 'España',
-    email: initialDraft?.customer?.email ?? booking?.customerDefaults?.email ?? ''
+    name:
+      initialDraft?.customer?.name ??
+      origDoc?.customer?.name ??
+      booking?.customerDefaults?.name ??
+      booking?.guestName ??
+      '',
+    taxId:
+      initialDraft?.customer?.taxId ??
+      origDoc?.customer?.taxId ??
+      booking?.customerDefaults?.taxId ??
+      '',
+    address:
+      initialDraft?.customer?.address ??
+      origDoc?.customer?.address ??
+      booking?.customerDefaults?.address ??
+      '',
+    postalCode:
+      initialDraft?.customer?.postalCode ??
+      origDoc?.customer?.postalCode ??
+      booking?.customerDefaults?.postalCode ??
+      '',
+    city:
+      initialDraft?.customer?.city ??
+      origDoc?.customer?.city ??
+      booking?.customerDefaults?.city ??
+      '',
+    province:
+      initialDraft?.customer?.province ??
+      origDoc?.customer?.province ??
+      booking?.customerDefaults?.province ??
+      '',
+    country:
+      initialDraft?.customer?.country ??
+      origDoc?.customer?.country ??
+      booking?.customerDefaults?.country ??
+      'España',
+    email:
+      initialDraft?.customer?.email ??
+      origDoc?.customer?.email ??
+      booking?.customerDefaults?.email ??
+      ''
   }));
 
   const [validationError, setValidationError] = useState('');
   const [fieldErrors, setFieldErrors] = useState({});
   const [isConfirming, setIsConfirming] = useState(false);
+  const [showIssueConfirm, setShowIssueConfirm] = useState(false);
+  const [isSavingDraft, setIsSavingDraft] = useState(false);
   const confirmLockRef = useRef(false);
+  const saveLockRef = useRef(false);
 
   const econSummary = useMemo(
     () => getBookingEconomicSummary(booking || initialDraft || {}),
@@ -151,19 +261,75 @@ const InvoicePrepModal = ({
         : TAX_TREATMENTS.TAXABLE;
   const vatRate = taxOption === '21' ? 21 : taxOption === '10' ? 10 : 0;
 
-  const calc = useMemo(
-    () =>
-      calculateInvoiceAmounts({
+  const calc = useMemo(() => {
+    if (isRectifying) {
+      if (readOnlyPreview && initialDraft) {
+        return {
+          valid: true,
+          error: null,
+          taxBase: Number(initialDraft.taxBase || 0),
+          vatRate: Number(initialDraft.vatRate || 0),
+          vatAmount: Number(initialDraft.vatAmount || 0),
+          totalAmount: Number(initialDraft.totalAmount || 0),
+          previouslyInvoicedAdvance: 0,
+          remainingAmount: Number(initialDraft.remainingAmount || 0),
+          isExempt: initialDraft.taxTreatment === TAX_TREATMENTS.EXEMPT,
+          vatLabel:
+            initialDraft.taxTreatment === TAX_TREATMENTS.EXEMPT
+              ? 'Exento'
+              : formatCurrencyES(initialDraft.vatAmount || 0)
+        };
+      }
+      return calculateRectificationAmounts({
+        rectificationType,
+        rectificationMode,
         amount: amountInput,
         pricingMode,
         taxTreatment,
         vatRate,
-        invoiceKind,
-        previouslyInvoicedAdvance,
-        bookingGrossTotal: booking?.totalAmount ?? initialDraft?.totalAmount ?? null
-      }),
-    [amountInput, pricingMode, taxTreatment, vatRate, invoiceKind, previouslyInvoicedAdvance, booking, initialDraft]
-  );
+        currentEffectiveBase: effBase,
+        currentEffectiveVat: effVat,
+        currentEffectiveTotal: effTotal
+      });
+    }
+    return calculateInvoiceAmounts({
+      amount: amountInput,
+      pricingMode,
+      taxTreatment,
+      vatRate,
+      invoiceKind,
+      previouslyInvoicedAdvance,
+      previouslyInvoicedAdvanceBase:
+        invoiceKind === INVOICE_KINDS.FINAL
+          ? booking?.invoicingState?.advanceInvoicedBase ??
+            booking?.previouslyInvoicedAdvanceBase ??
+            null
+          : null,
+      previouslyInvoicedAdvanceVat:
+        invoiceKind === INVOICE_KINDS.FINAL
+          ? booking?.invoicingState?.advanceInvoicedVat ??
+            booking?.previouslyInvoicedAdvanceVat ??
+            null
+          : null,
+      bookingGrossTotal: booking?.totalAmount ?? initialDraft?.totalAmount ?? null
+    });
+  }, [
+    isRectifying,
+    readOnlyPreview,
+    rectificationType,
+    rectificationMode,
+    amountInput,
+    pricingMode,
+    taxTreatment,
+    vatRate,
+    effBase,
+    effVat,
+    effTotal,
+    invoiceKind,
+    previouslyInvoicedAdvance,
+    booking,
+    initialDraft
+  ]);
 
   if (!isOpen) return null;
 
@@ -181,6 +347,39 @@ const InvoicePrepModal = ({
     if (!calc.valid) {
       errors.amount = calc.error;
       missingLabels.push(calc.error);
+    }
+    if (!isRectifying && invoiceKind === INVOICE_KINDS.ADVANCE && strictForSim && !sourcePaymentId && eligibleAdvancePayments.length > 0) {
+      errors.sourcePayment = 'Selecciona el cobro recibido que corresponde a este anticipo.';
+      missingLabels.push('Cobro de anticipo');
+    }
+    if (!isRectifying && invoiceKind === INVOICE_KINDS.ADVANCE && strictForSim && eligibleAdvancePayments.length === 0 && !initialDraft?.sourcePaymentId) {
+      errors.sourcePayment = 'Registra primero el cobro recibido antes de confirmar la factura de anticipo.';
+      missingLabels.push('Cobro recibido registrado');
+    }
+    if (!isRectifying && invoiceKind === INVOICE_KINDS.ADVANCE && booking) {
+      const bkTotal = Number(booking.totalAmount || 0);
+      const maxRemaining = Math.max(0, Number((bkTotal - authoritativeAdvanceInvoiced).toFixed(2)));
+      if (bkTotal <= 0) {
+        errors.amount =
+          'Esta reserva no tiene importe total válido (0,00 €). No procede confirmar una factura de anticipo sin importe total de reserva.';
+        missingLabels.push('Importe total de reserva válido');
+      } else if (calc.totalAmount > maxRemaining + 0.009) {
+        errors.amount = `El importe del anticipo (${formatCurrencyES(calc.totalAmount)}) supera el importe pendiente de facturar de la reserva (${formatCurrencyES(maxRemaining)}).`;
+        missingLabels.push('Anticipo <= importe pendiente');
+      }
+    }
+    if (!isRectifying && invoiceKind === INVOICE_KINDS.FULL && hasConfirmedAdvances) {
+      errors.amount =
+        'Ya existen anticipos facturados para esta reserva. Emite una Factura final para descontarlos sin duplicar IVA.';
+      missingLabels.push('Usar Factura final');
+    }
+    if (!isRectifying && invoiceKind === INVOICE_KINDS.FINAL && strictForSim && calc.totalAmount <= 0) {
+      errors.amount = 'La reserva ya está totalmente facturada mediante anticipos. No se emite otra factura económica.';
+      missingLabels.push('Importe restante > 0');
+    }
+    if (isRectifying && (!rectificationReason.trim() || rectificationReason.trim().length < 5)) {
+      errors.rectificationReason = 'Indica el motivo de rectificación (mínimo 5 caracteres).';
+      missingLabels.push('Motivo de rectificación');
     }
     if (!customer.name.trim()) {
       errors.customerName = 'Indica el nombre y apellidos o razón social del receptor.';
@@ -228,14 +427,49 @@ const InvoicePrepModal = ({
     const nowISO = new Date().toISOString();
     return {
       id: initialDraft?.id || `draft-sim-${Date.now()}`,
-      bookingId: initialDraft?.bookingId || booking?.id || null,
-      bookingReference: initialDraft?.bookingReference || booking?.reference || 'SIN-REF',
+      bookingId: initialDraft?.bookingId || origDoc?.bookingId || booking?.id || null,
+      sourcePaymentId:
+        invoiceKind === INVOICE_KINDS.ADVANCE ? sourcePaymentId || null : null,
+      previouslyInvoicedAdvanceBase:
+        invoiceKind === INVOICE_KINDS.FINAL
+          ? booking?.invoicingState?.advanceInvoicedBase ??
+            booking?.previouslyInvoicedAdvanceBase ??
+            null
+          : null,
+      previouslyInvoicedAdvanceVat:
+        invoiceKind === INVOICE_KINDS.FINAL
+          ? booking?.invoicingState?.advanceInvoicedVat ??
+            booking?.previouslyInvoicedAdvanceVat ??
+            null
+          : null,
+      bookingReference:
+        initialDraft?.bookingReference || origDoc?.bookingReference || booking?.reference || 'SIN-REF',
       houseId,
       channelId,
       checkIn: checkInVal,
       checkOut: checkOutVal,
       nights: nightsVal,
       invoiceKind,
+      ...(isRectifying
+        ? {
+            rectifiedDocumentId: initialDraft?.rectifiedDocumentId || origDoc?.id || null,
+            rectifiedDocumentNumber:
+              initialDraft?.rectifiedDocumentNumber || origDoc?.simNumber || '',
+            rectifiedDocumentDate:
+              initialDraft?.rectifiedDocumentDate || origDoc?.issueDate || '',
+            rectificationMode,
+            rectificationType,
+            rectificationReason: rectificationReason.trim(),
+            substitutionTarget:
+              rectificationMode === RECTIFICATION_MODES.SUBSTITUTION
+                ? {
+                    taxBase: calc.replacementBase,
+                    vatAmount: calc.replacementVat,
+                    totalAmount: calc.replacementTotal
+                  }
+                : null
+          }
+        : {}),
       invoiceFormat,
       pricingMode,
       taxTreatment,
@@ -266,17 +500,47 @@ const InvoicePrepModal = ({
     };
   };
 
-  const handleSaveDraftClick = () => {
+  const handleSaveDraftClick = async () => {
+    if (saveLockRef.current || isSavingDraft) return;
     if (!validateBeforeAction(false)) return;
-    onSaveDraft?.(buildPayload());
+    saveLockRef.current = true;
+    setIsSavingDraft(true);
+    setValidationError('');
+    try {
+      await onSaveDraft?.(buildPayload());
+    } catch (err) {
+      setValidationError(err?.message || 'No se pudo guardar el borrador en STAGING.');
+    } finally {
+      setIsSavingDraft(false);
+      saveLockRef.current = false;
+    }
   };
 
-  const handleConfirmSimClick = () => {
-    if (confirmLockRef.current || isConfirming) return;
+  const handleRequestConfirmIssue = () => {
+    if (confirmLockRef.current || isConfirming || isSavingDraft) return;
     if (!validateBeforeAction(true)) return;
+    setValidationError('');
+    setShowIssueConfirm(true);
+  };
+
+  const handleConfirmSimClick = async () => {
+    if (confirmLockRef.current || isConfirming) return;
+    if (!validateBeforeAction(true)) {
+      setShowIssueConfirm(false);
+      return;
+    }
     confirmLockRef.current = true;
     setIsConfirming(true);
-    onConfirmSimulation?.(buildPayload());
+    setValidationError('');
+    try {
+      await onConfirmSimulation?.(buildPayload());
+    } catch (err) {
+      setValidationError(err?.message || 'No se pudo confirmar la factura de prueba en STAGING.');
+      setShowIssueConfirm(false);
+    } finally {
+      setIsConfirming(false);
+      confirmLockRef.current = false;
+    }
   };
 
   const inputStyle = {
@@ -411,7 +675,7 @@ const InvoicePrepModal = ({
           }}
         >
           <AlertTriangle size={15} style={{ flexShrink: 0 }} />
-          <span>BORRADOR DE SIMULACIÓN — SIN VALIDEZ FISCAL · No se asigna numeración definitiva ni se escribe en base de datos.</span>
+          <span>ENTORNO DE PRUEBAS (STAGING) — Borradores persistentes y facturas de prueba sin validez fiscal.</span>
         </div>
 
         {/* Body */}
@@ -482,12 +746,75 @@ const InvoicePrepModal = ({
               customer={customer}
               accommodation={accommodation}
               calc={calc}
+              isIssued={Boolean(readOnlyPreview && initialDraft?.status === 'simulated_issued')}
+              rectifiedDocumentNumber={
+                initialDraft?.rectifiedDocumentNumber || origDoc?.simNumber || ''
+              }
+              rectifiedDocumentDate={
+                initialDraft?.rectifiedDocumentDate || origDoc?.issueDate || ''
+              }
+              rectificationMode={rectificationMode}
+              rectificationReason={rectificationReason}
+              substitutionTarget={
+                initialDraft?.substitutionTarget ||
+                (isRectifying && rectificationMode === RECTIFICATION_MODES.SUBSTITUTION
+                  ? {
+                      taxBase: calc.replacementBase,
+                      vatAmount: calc.replacementVat,
+                      totalAmount: calc.replacementTotal
+                    }
+                  : null)
+              }
+              fullStayTotal={
+                initialDraft?.fullStayTotal ??
+                (invoiceKind === INVOICE_KINDS.FINAL
+                  ? Number(String(amountInput).replace(',', '.')) || booking?.totalAmount || null
+                  : null)
+              }
+              priorAdvances={priorAdvancesList}
             />
           ) : (
             /* FORMULARIO DE PREPARACIÓN ASISTIDA */
             <div style={{ display: 'flex', flexDirection: 'column', gap: '1.1rem' }}>
-              {/* 1. Resumen informativo de la reserva */}
-              {booking && (
+              {/* 1. Resumen informativo de la factura original (si es rectificativa) o de la reserva */}
+              {isRectifying && (origDoc || initialDraft?.rectifiedDocumentNumber) && (
+                <div
+                  data-testid="rectifying-original-summary"
+                  style={{
+                    backgroundColor: '#fef2f2',
+                    border: '1px solid #fca5a5',
+                    borderRadius: 'var(--radius-md)',
+                    padding: '0.85rem 0.95rem'
+                  }}
+                >
+                  <div style={{ fontSize: '0.76rem', fontWeight: 800, color: '#991b1b', textTransform: 'uppercase', marginBottom: '0.45rem' }}>
+                    Factura rectificativa de {origDoc?.simNumber || initialDraft?.rectifiedDocumentNumber}
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '0.5rem', fontSize: '0.81rem' }}>
+                    <div>
+                      <span style={{ color: 'var(--color-text-muted)' }}>Fecha original:</span>{' '}
+                      <strong>{formatDateES(origDoc?.issueDate || initialDraft?.rectifiedDocumentDate)}</strong>
+                    </div>
+                    <div>
+                      <span style={{ color: 'var(--color-text-muted)' }}>Importe original:</span>{' '}
+                      <strong className="inv-money">{formatCurrencyES(origDoc?.totalAmount ?? effTotal)}</strong>
+                    </div>
+                    <div>
+                      <span style={{ color: 'var(--color-text-muted)' }}>Rectificaciones previas:</span>{' '}
+                      <strong>{rectCount}</strong>
+                    </div>
+                    <div>
+                      <span style={{ color: 'var(--color-text-muted)' }}>Saldo rectificable actual:</span>{' '}
+                      <strong className="inv-money" style={{ color: '#991b1b' }}>{formatCurrencyES(effTotal)}</strong>
+                    </div>
+                  </div>
+                  <div style={{ fontSize: '0.75rem', color: '#7f1d1d', marginTop: '0.45rem' }}>
+                    La factura original permanece inmutable. Emitir una rectificativa corrige el documento fiscal, pero no registra una devolución bancaria ni reabre la reserva.
+                  </div>
+                </div>
+              )}
+
+              {!isRectifying && booking && (
                 <div
                   style={{
                     backgroundColor: accommodation.softBg,
@@ -512,12 +839,18 @@ const InvoicePrepModal = ({
                       <strong className="inv-money">{formatCurrencyES(econSummary.grossAmount)}</strong>
                     </div>
                     <div>
-                      <span style={{ color: 'var(--color-text-muted)' }}>Anticipo cobrado:</span>{' '}
+                      <span style={{ color: 'var(--color-text-muted)' }}>Anticipo solicitado:</span>{' '}
                       <strong className="inv-money">{formatCurrencyES(econSummary.deposit)}</strong>
                     </div>
                     <div>
                       <span style={{ color: 'var(--color-text-muted)' }}>Anticipo facturado:</span>{' '}
-                      <strong className="inv-money">{formatCurrencyES(invoicedAdvanceFromHistory)}</strong>
+                      <strong className="inv-money">{formatCurrencyES(authoritativeAdvanceInvoiced)}</strong>
+                    </div>
+                    <div>
+                      <span style={{ color: 'var(--color-text-muted)' }}>Total cobrado:</span>{' '}
+                      <strong className="inv-money" style={{ color: (booking.totalCollected || 0) > 0 ? '#166534' : undefined }}>
+                        {formatCurrencyES(booking.totalCollected || 0)}
+                      </strong>
                     </div>
                     {econSummary.channelCommission > 0 && (
                       <div>
@@ -526,6 +859,40 @@ const InvoicePrepModal = ({
                       </div>
                     )}
                   </div>
+                  {Number(booking.totalAmount || 0) <= 0 && (
+                    <div
+                      data-testid="zero-amount-booking-notice"
+                      style={{
+                        marginTop: '0.55rem',
+                        padding: '0.5rem 0.7rem',
+                        borderRadius: 'var(--radius-sm)',
+                        backgroundColor: '#fffbeb',
+                        border: '1px solid #fcd34d',
+                        color: '#92400e',
+                        fontSize: '0.78rem',
+                        fontWeight: 600
+                      }}
+                    >
+                      Esta reserva carece de importe económico registrado (0,00 €). Introduce el importe total mediante el campo de importe (opción «Editar») para preparar una factura íntegra.
+                    </div>
+                  )}
+                  {hasConfirmedAdvances && (
+                    <div
+                      data-testid="existing-advances-final-notice"
+                      style={{
+                        marginTop: '0.55rem',
+                        padding: '0.5rem 0.7rem',
+                        borderRadius: 'var(--radius-sm)',
+                        backgroundColor: '#eff6ff',
+                        border: '1px solid #93c5fd',
+                        color: '#1e40af',
+                        fontSize: '0.78rem',
+                        fontWeight: 600
+                      }}
+                    >
+                      Ya constan anticipos facturados ({formatCurrencyES(authoritativeAdvanceInvoiced)}) para esta reserva. Se selecciona automáticamente «Factura final» y no procede emitir una factura íntegra para evitar duplicar bases imponibles e IVA.
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -535,19 +902,115 @@ const InvoicePrepModal = ({
                   <Calculator size={16} /> Modalidad fiscal y cálculo económico
                 </div>
 
+                {isRectifying && (
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '0.75rem', marginBottom: '0.75rem', paddingBottom: '0.75rem', borderBottom: '1px solid var(--color-border)' }}>
+                    <div>
+                      <label style={labelStyle} htmlFor="inv-rect-type">Tipo de rectificación</label>
+                      <select
+                        id="inv-rect-type"
+                        value={rectificationType}
+                        data-testid="rectification-type-select"
+                        onChange={(e) => {
+                          const nextType = e.target.value;
+                          setRectificationType(nextType);
+                          if (nextType === RECTIFICATION_TYPES.TOTAL_REVERSAL) {
+                            setAmountInput(String(effTotal));
+                          } else if (nextType === RECTIFICATION_TYPES.FISCAL_DATA) {
+                            setAmountInput('0');
+                          } else if (nextType === RECTIFICATION_TYPES.VAT_CORRECTION) {
+                            setAmountInput(String(effTotal));
+                          } else {
+                            // Reducción parcial e incremento: inicialmente vacío
+                            setAmountInput('');
+                          }
+                          clearFieldError('amount');
+                        }}
+                        style={inputStyle}
+                      >
+                        <option value={RECTIFICATION_TYPES.PARTIAL_REDUCTION}>Rectificación económica parcial (reducción)</option>
+                        <option value={RECTIFICATION_TYPES.TOTAL_REVERSAL}>Rectificación económica total (anulación saldo)</option>
+                        <option value={RECTIFICATION_TYPES.AMOUNT_INCREASE}>Incremento del importe facturado (+)</option>
+                        <option value={RECTIFICATION_TYPES.FISCAL_DATA}>Corrección de datos fiscales (importe 0,00 €)</option>
+                        <option value={RECTIFICATION_TYPES.VAT_CORRECTION}>Corrección del tratamiento / tipo de IVA</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label style={labelStyle} htmlFor="inv-rect-mode">Modalidad de rectificación</label>
+                      <select
+                        id="inv-rect-mode"
+                        value={rectificationMode}
+                        data-testid="rectification-mode-select"
+                        onChange={(e) => {
+                          const nextMode = e.target.value;
+                          setRectificationMode(nextMode);
+                          if (
+                            rectificationType === RECTIFICATION_TYPES.PARTIAL_REDUCTION ||
+                            rectificationType === RECTIFICATION_TYPES.AMOUNT_INCREASE
+                          ) {
+                            setAmountInput('');
+                            clearFieldError('amount');
+                          }
+                        }}
+                        style={inputStyle}
+                      >
+                        <option value={RECTIFICATION_MODES.DIFFERENCES}>Por diferencias (refleja la variación)</option>
+                        <option value={RECTIFICATION_MODES.SUBSTITUTION}>Por sustitución (indica el nuevo total final)</option>
+                      </select>
+                    </div>
+
+                    <div style={{ gridColumn: '1 / -1' }}>
+                      <label style={labelStyle} htmlFor="inv-rect-reason">
+                        Motivo de rectificación <span style={{ color: '#dc2626' }}>*</span>
+                      </label>
+                      <input
+                        id="inv-rect-reason"
+                        type="text"
+                        value={rectificationReason}
+                        data-testid="rectification-reason-input"
+                        placeholder="Ej.: Descuento acordado por incidencia en la estancia / Corrección de NIF del cliente"
+                        onChange={(e) => {
+                          setRectificationReason(e.target.value);
+                          clearFieldError('rectificationReason');
+                        }}
+                        style={getFieldStyle('rectificationReason')}
+                      />
+                      {fieldErrors.rectificationReason && (
+                        <div style={{ fontSize: '0.73rem', color: '#dc2626', marginTop: '0.2rem' }}>
+                          {fieldErrors.rectificationReason}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: '0.75rem', marginBottom: '0.75rem' }}>
                   <div>
                     <label style={labelStyle} htmlFor="inv-kind">Naturaleza de la factura</label>
                     <select
                       id="inv-kind"
                       value={invoiceKind}
+                      disabled={isRectifying}
                       onChange={(e) => {
                         const nextKind = e.target.value;
                         setInvoiceKind(nextKind);
-                        if (nextKind === INVOICE_KINDS.ADVANCE && booking?.deposit > 0) {
-                          setAmountInput(String(booking.deposit));
+                        if (nextKind === INVOICE_KINDS.ADVANCE) {
+                          if (eligibleAdvancePayments.length === 1) {
+                            const p = eligibleAdvancePayments[0];
+                            setSourcePaymentId(p.id);
+                            setAmountInput(String(p.amount));
+                            const effPayDate = p.paymentDate || todayISO;
+                            setPaymentDate(effPayDate);
+                            setOperationDate(effPayDate);
+                          } else {
+                            setSourcePaymentId('');
+                            setAmountInput('');
+                          }
+                          setIsAmountLocked(false);
                         } else if (booking?.totalAmount !== undefined) {
+                          setSourcePaymentId('');
                           setAmountInput(String(booking.totalAmount));
+                          setOperationDate(checkInVal || todayISO);
                         }
                         if (!conceptEdited) {
                           setConcept(
@@ -561,12 +1024,21 @@ const InvoicePrepModal = ({
                           );
                         }
                       }}
-                      style={inputStyle}
+                      style={isRectifying ? getFieldStyle('kind', true) : inputStyle}
                     >
-                      <option value={INVOICE_KINDS.FULL}>Íntegra</option>
-                      <option value={INVOICE_KINDS.ADVANCE}>Anticipo</option>
-                      <option value={INVOICE_KINDS.FINAL}>Final (descuenta anticipo)</option>
-                      <option value={INVOICE_KINDS.RECTIFYING} disabled>Rectificativa (prevista en F4)</option>
+                      {isRectifying ? (
+                        <option value={INVOICE_KINDS.RECTIFYING}>Rectificativa</option>
+                      ) : (
+                        <>
+                          <option value={INVOICE_KINDS.FULL} disabled={hasConfirmedAdvances}>
+                            {hasConfirmedAdvances
+                              ? 'Íntegra (no disponible: existen anticipos facturados)'
+                              : 'Íntegra'}
+                          </option>
+                          <option value={INVOICE_KINDS.ADVANCE}>Anticipo</option>
+                          <option value={INVOICE_KINDS.FINAL}>Final (descuenta anticipo)</option>
+                        </>
+                      )}
                     </select>
                   </div>
 
@@ -618,6 +1090,106 @@ const InvoicePrepModal = ({
                     </select>
                   </div>
                 </div>
+
+                {/* Selector de cobro efectivo para Factura de Anticipo (F4.3) */}
+                {!isRectifying && invoiceKind === INVOICE_KINDS.ADVANCE && (
+                  <div
+                    data-testid="advance-payment-picker"
+                    style={{
+                      backgroundColor: eligibleAdvancePayments.length > 0 ? '#f0fdf4' : '#fffbeb',
+                      border: `1px solid ${eligibleAdvancePayments.length > 0 ? '#86efac' : '#fcd34d'}`,
+                      borderRadius: 'var(--radius-sm)',
+                      padding: '0.7rem 0.85rem',
+                      marginBottom: '0.75rem'
+                    }}
+                  >
+                    {eligibleAdvancePayments.length > 0 ? (
+                      <>
+                        <label style={labelStyle} htmlFor="inv-source-payment">
+                          Cobro efectivo asociado a este anticipo <span style={{ color: '#dc2626' }}>*</span>
+                        </label>
+                        <select
+                          id="inv-source-payment"
+                          value={sourcePaymentId}
+                          data-testid="source-payment-select"
+                          onChange={(e) => {
+                            const nextId = e.target.value;
+                            setSourcePaymentId(nextId);
+                            clearFieldError('sourcePayment');
+                            const matched = eligibleAdvancePayments.find((p) => p.id === nextId);
+                            if (matched) {
+                              setAmountInput(String(matched.amount));
+                              const effPayDate = matched.paymentDate || todayISO;
+                              setPaymentDate(effPayDate);
+                              setOperationDate(effPayDate);
+                            } else {
+                              setAmountInput('');
+                            }
+                          }}
+                          style={getFieldStyle('sourcePayment')}
+                        >
+                          <option value="">Selecciona un cobro registrado...</option>
+                          {eligibleAdvancePayments.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {formatCurrencyES(p.amount)} · {p.paymentMethodLabel} ({formatDateES(p.paymentDate)})
+                              {p.notes ? ` — ${p.notes}` : ''}
+                            </option>
+                          ))}
+                        </select>
+                        {fieldErrors.sourcePayment && (
+                          <div style={{ fontSize: '0.73rem', color: '#dc2626', marginTop: '0.2rem' }}>
+                            {fieldErrors.sourcePayment}
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <div style={{ fontSize: '0.79rem', color: '#92400e', fontWeight: 600 }}>
+                        No hay cobros de cliente registrados pendientes de facturar para esta reserva. Cierra este asistente y pulsa «Registrar cobro» antes de emitir la factura de anticipo (el anticipo solicitado no se considera cobrado automáticamente).
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Desglose de anticipos previos para Factura Final (F4.3) */}
+                {!isRectifying && invoiceKind === INVOICE_KINDS.FINAL && (
+                  <div
+                    data-testid="final-prior-advances-box"
+                    style={{
+                      backgroundColor: '#f8fafc',
+                      border: '1px solid var(--color-border)',
+                      borderRadius: 'var(--radius-sm)',
+                      padding: '0.7rem 0.85rem',
+                      marginBottom: '0.75rem',
+                      fontSize: '0.79rem'
+                    }}
+                  >
+                    <div style={{ fontWeight: 700, color: headerBg, marginBottom: '0.3rem' }}>
+                      Anticipos previamente facturados ({priorAdvancesList.length})
+                    </div>
+                    {priorAdvancesList.length === 0 ? (
+                      <div style={{ color: 'var(--color-text-muted)' }}>
+                        No constan facturas de anticipo emitidas previamente para esta reserva.
+                      </div>
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
+                        {priorAdvancesList.map((adv) => (
+                          <div key={adv.id || adv.simNumber} style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem' }}>
+                            <span>
+                              <strong style={{ fontFamily: 'monospace' }}>{adv.simNumber}</strong> ({formatDateES(adv.issueDate)})
+                              {adv.hasRectifications ? ' · ajustado por rectificativa' : ''}
+                            </span>
+                            <strong className="inv-money">-{formatCurrencyES(adv.netTotal)}</strong>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {calc.valid && calc.totalAmount <= 0 && (
+                      <div style={{ marginTop: '0.45rem', color: '#166534', fontWeight: 700 }}>
+                        La reserva ya está totalmente facturada mediante anticipos. No se emite otra factura económica (tratamiento documental final pendiente de validación fiscal).
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(155px, 1fr))', gap: '0.75rem', marginBottom: '0.75rem' }}>
                   <div>
@@ -674,9 +1246,10 @@ const InvoicePrepModal = ({
                       type="number"
                       step="0.01"
                       min="0"
+                      readOnly
                       value={previouslyInvoicedAdvance}
-                      onChange={(e) => setPreviouslyInvoicedAdvance(e.target.value)}
-                      style={inputStyle}
+                      style={getFieldStyle('prevAdv', true)}
+                      title="Calculado automáticamente a partir de facturas de anticipo emitidas (excluye borradores y cobros sin facturar)"
                     />
                   </div>
 
@@ -964,6 +1537,7 @@ const InvoicePrepModal = ({
                   <button
                     type="button"
                     onClick={handleSaveDraftClick}
+                    disabled={isSavingDraft || isConfirming}
                     data-testid="save-draft-btn"
                     style={{
                       padding: '0.55rem 0.95rem',
@@ -973,13 +1547,14 @@ const InvoicePrepModal = ({
                       color: headerBg,
                       fontWeight: 600,
                       fontSize: '0.84rem',
-                      cursor: 'pointer',
+                      cursor: isSavingDraft || isConfirming ? 'not-allowed' : 'pointer',
+                      opacity: isSavingDraft || isConfirming ? 0.65 : 1,
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: '0.35rem'
                     }}
                   >
-                    <Save size={15} /> Guardar borrador
+                    <Save size={15} /> {isSavingDraft ? 'Guardando...' : 'Guardar borrador'}
                   </button>
                   <button
                     type="button"
@@ -1006,28 +1581,97 @@ const InvoicePrepModal = ({
                 </>
               )}
 
-              <button
-                type="button"
-                onClick={handleConfirmSimClick}
-                disabled={isConfirming}
-                data-testid="confirm-sim-btn"
-                style={{
-                  padding: '0.55rem 1.05rem',
-                  borderRadius: 'var(--radius-sm)',
-                  border: 'none',
-                  backgroundColor: headerBg,
-                  color: 'white',
-                  fontWeight: 700,
-                  fontSize: '0.84rem',
-                  cursor: isConfirming ? 'not-allowed' : 'pointer',
-                  opacity: isConfirming ? 0.65 : 1,
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '0.35rem'
-                }}
-              >
-                <CheckCircle2 size={15} /> {isConfirming ? 'Confirmando...' : 'Confirmar simulación'}
-              </button>
+              {showIssueConfirm ? (
+                <div
+                  data-testid="confirm-issue-dialog"
+                  style={{
+                    width: '100%',
+                    backgroundColor: '#fffbeb',
+                    border: '1.5px solid #f59e0b',
+                    borderRadius: 'var(--radius-sm)',
+                    padding: '0.75rem 0.9rem',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '0.55rem'
+                  }}
+                >
+                  <div style={{ fontSize: '0.84rem', fontWeight: 700, color: '#92400e' }}>
+                    {isRectifying
+                      ? `¿Confirmar factura rectificativa para ${customer.name || 'el cliente'} (efecto neto ${formatCurrencyES(calc.totalAmount)})?`
+                      : `¿Confirmar factura de prueba para ${customer.name || 'el cliente'} por ${formatCurrencyES(calc.totalAmount)}?`}
+                  </div>
+                  <div style={{ fontSize: '0.78rem', color: '#78350f', lineHeight: 1.45 }}>
+                    {isRectifying
+                      ? 'Se asignará numeración independiente de rectificativa (SIM-R-...), se generará el PDF oficial de pruebas en almacenamiento privado y la factura original permanecerá inmutable.'
+                      : 'Se asignará numeración secuencial de simulación (sin validez fiscal), se generará el PDF oficial de pruebas en almacenamiento privado y el documento confirmado no podrá editarse ni eliminarse.'}
+                  </div>
+                  <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      onClick={() => setShowIssueConfirm(false)}
+                      disabled={isConfirming}
+                      data-testid="cancel-issue-confirm-btn"
+                      style={{
+                        padding: '0.48rem 0.85rem',
+                        borderRadius: 'var(--radius-sm)',
+                        border: '1px solid var(--color-border)',
+                        backgroundColor: 'white',
+                        color: 'var(--color-text)',
+                        fontWeight: 600,
+                        fontSize: '0.82rem',
+                        cursor: isConfirming ? 'not-allowed' : 'pointer'
+                      }}
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleConfirmSimClick}
+                      disabled={isConfirming}
+                      data-testid="execute-issue-confirm-btn"
+                      style={{
+                        padding: '0.48rem 0.95rem',
+                        borderRadius: 'var(--radius-sm)',
+                        border: 'none',
+                        backgroundColor: headerBg,
+                        color: 'white',
+                        fontWeight: 700,
+                        fontSize: '0.82rem',
+                        cursor: isConfirming ? 'not-allowed' : 'pointer',
+                        opacity: isConfirming ? 0.65 : 1,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '0.35rem'
+                      }}
+                    >
+                      <CheckCircle2 size={15} /> {isConfirming ? 'Emitiendo y generando PDF...' : 'Sí, confirmar factura de prueba'}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleRequestConfirmIssue}
+                  disabled={isConfirming || isSavingDraft}
+                  data-testid="confirm-sim-btn"
+                  style={{
+                    padding: '0.55rem 1.05rem',
+                    borderRadius: 'var(--radius-sm)',
+                    border: 'none',
+                    backgroundColor: headerBg,
+                    color: 'white',
+                    fontWeight: 700,
+                    fontSize: '0.84rem',
+                    cursor: isConfirming || isSavingDraft ? 'not-allowed' : 'pointer',
+                    opacity: isConfirming || isSavingDraft ? 0.65 : 1,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '0.35rem'
+                  }}
+                >
+                  <CheckCircle2 size={15} /> {isRectifying ? 'Confirmar factura rectificativa' : 'Confirmar factura de prueba'}
+                </button>
+              )}
             </div>
           )}
         </div>

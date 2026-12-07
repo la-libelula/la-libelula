@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { X, Settings, Building2, Home, Sliders, AlertTriangle, Check } from 'lucide-react';
 import { PRICING_MODES, INVOICE_FORMATS } from '../../utils/invoicingCalculator';
 
 /**
- * Configuración fiscal y comercial simulada (F1-MEJ-005).
- * Exclusivamente en memoria; no guarda en Supabase ni contiene datos personales reales.
+ * Configuración fiscal y comercial persistente en STAGING (F2.3).
+ * Conserva el diseño visual aprobado, logotipos y colores corporativos.
+ * Utiliza exclusivamente datos fiscales ficticios; no emite facturas reales.
  */
 const FiscalConfigModal = ({ isOpen, config, onSave, onClose }) => {
   const [draftConfig, setDraftConfig] = useState(() => ({
@@ -15,6 +16,22 @@ const FiscalConfigModal = ({ isOpen, config, onSave, onClose }) => {
     },
     defaults: { ...config.defaults }
   }));
+  const [isSaving, setIsSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
+
+  useEffect(() => {
+    if (isOpen && config) {
+      setDraftConfig({
+        issuer: { ...config.issuer },
+        accommodations: {
+          gredos: { ...config.accommodations.gredos },
+          valles: { ...config.accommodations.valles }
+        },
+        defaults: { ...config.defaults }
+      });
+      setSaveError('');
+    }
+  }, [isOpen, config]);
 
   if (!isOpen) return null;
 
@@ -60,9 +77,18 @@ const FiscalConfigModal = ({ isOpen, config, onSave, onClose }) => {
     }));
   };
 
-  const handleApply = () => {
-    onSave(draftConfig);
-    onClose();
+  const handleApply = async () => {
+    if (isSaving) return;
+    setSaveError('');
+    setIsSaving(true);
+    try {
+      await onSave(draftConfig);
+      onClose();
+    } catch (err) {
+      setSaveError(err?.message || 'No se pudo guardar la configuración fiscal.');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   return (
@@ -111,10 +137,10 @@ const FiscalConfigModal = ({ isOpen, config, onSave, onClose }) => {
             <Settings size={19} color="var(--color-accent)" />
             <div>
               <h3 style={{ margin: 0, fontSize: '1.02rem', fontWeight: 700, color: 'white' }}>
-                Configuración fiscal y comercial (Simulación)
+                Configuración fiscal y comercial (STAGING)
               </h3>
               <div style={{ fontSize: '0.74rem', opacity: 0.85 }}>
-                Solo en memoria · Pendiente de validación con gestoría antes de F2/F3
+                Persistente en entorno de pruebas · Datos ficticios · Sin emisión fiscal real
               </div>
             </div>
           </div>
@@ -154,8 +180,25 @@ const FiscalConfigModal = ({ isOpen, config, onSave, onClose }) => {
           }}
         >
           <AlertTriangle size={15} style={{ flexShrink: 0 }} />
-          <span>Configuración ficticia en memoria. No introduzcas datos personales reales ni se persiste en Supabase.</span>
+          <span>Entorno de pruebas (STAGING). Utiliza únicamente datos fiscales ficticios; no se emiten ni numeran facturas reales.</span>
         </div>
+
+        {saveError && (
+          <div
+            role="alert"
+            data-testid="fiscal-config-error"
+            style={{
+              backgroundColor: '#fef2f2',
+              borderBottom: '1px solid #fca5a5',
+              color: '#991b1b',
+              padding: '0.55rem 1.2rem',
+              fontSize: '0.78rem',
+              fontWeight: 600
+            }}
+          >
+            {saveError}
+          </div>
+        )}
 
         {/* Body */}
         <div style={{ padding: '1.15rem', overflowY: 'auto', flex: 1, display: 'flex', flexDirection: 'column', gap: '1.1rem' }}>
@@ -252,10 +295,10 @@ const FiscalConfigModal = ({ isOpen, config, onSave, onClose }) => {
                     </div>
                     <div>
                       <label style={labelStyle}>Página web</label>
-                      <input type="text" value={acc.website} onChange={(e) => updateHouse(key, 'website', e.target.value)} style={inputStyle} />
+                      <input type="text" value={acc.website} readOnly style={{ ...inputStyle, backgroundColor: '#f8fafc', color: 'var(--color-text-muted)' }} />
                     </div>
                     <div>
-                      <label style={labelStyle}>Serie propuesta (solo prefijo SIM-)</label>
+                      <label style={labelStyle}>Prefijo de serie propuesto (borradores)</label>
                       <input type="text" value={acc.seriesPrefix} onChange={(e) => updateHouse(key, 'seriesPrefix', e.target.value)} style={inputStyle} />
                     </div>
                     <div style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)', lineHeight: 1.35 }}>
@@ -340,6 +383,7 @@ const FiscalConfigModal = ({ isOpen, config, onSave, onClose }) => {
           <button
             type="button"
             onClick={handleApply}
+            disabled={isSaving}
             data-testid="save-fiscal-config-btn"
             style={{
               padding: '0.55rem 1.1rem',
@@ -349,13 +393,14 @@ const FiscalConfigModal = ({ isOpen, config, onSave, onClose }) => {
               color: 'white',
               fontWeight: 700,
               fontSize: '0.84rem',
-              cursor: 'pointer',
+              cursor: isSaving ? 'wait' : 'pointer',
+              opacity: isSaving ? 0.75 : 1,
               display: 'inline-flex',
               alignItems: 'center',
               gap: '0.4rem'
             }}
           >
-            <Check size={15} /> Aplicar en simulación
+            <Check size={15} /> {isSaving ? 'Guardando...' : 'Guardar configuración'}
           </button>
         </div>
       </div>

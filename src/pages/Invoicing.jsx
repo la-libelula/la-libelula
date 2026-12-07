@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import {
   FileText,
   AlertTriangle,
@@ -13,15 +13,16 @@ import {
   Receipt,
   Settings,
   SlidersHorizontal,
-  ArrowUpDown
+  ArrowUpDown,
+  RefreshCw,
+  Download,
+  FileArchive,
+  FileSpreadsheet,
+  RotateCcw,
+  Wallet
 } from 'lucide-react';
 import { HOUSES, CHANNELS } from '../utils/constants';
-import {
-  MOCK_FISCAL_CONFIG_DEFAULT,
-  MOCK_PENDING_BOOKINGS,
-  MOCK_INITIAL_DRAFTS,
-  MOCK_INITIAL_ISSUED
-} from '../data/invoicingMockData';
+import { MOCK_FISCAL_CONFIG_DEFAULT } from '../data/invoicingMockData';
 import {
   formatCurrencyES,
   formatDateES,
@@ -36,6 +37,21 @@ import {
 } from '../utils/invoicingCalculator';
 import InvoicePrepModal from '../components/invoicing/InvoicePrepModal';
 import FiscalConfigModal from '../components/invoicing/FiscalConfigModal';
+import PaymentRecordModal from '../components/invoicing/PaymentRecordModal';
+import {
+  fetchFiscalConfig,
+  saveFiscalConfig,
+  fetchInvoicingBookings,
+  fetchDrafts,
+  saveDraftApi,
+  deleteDraftApi,
+  fetchIssuedInvoices,
+  issueTestInvoiceApi,
+  getInvoicePdfUrlApi,
+  retryInvoicePdfApi,
+  downloadInvoicesZipApi
+} from '../services/invoicingApi';
+import { buildIssuedInvoicesCsv, buildFiscalSummaryCsv } from '../utils/invoicingCsvExport';
 import './Invoicing.css';
 
 const KIND_BADGE = {
@@ -64,21 +80,40 @@ const Invoicing = () => {
   // Ordenación de reservas pendientes (F1-MEJ-001)
   const [pendingSort, setPendingSort] = useState('checkIn_asc');
 
-  // Filtros de periodo en Emitidas simuladas (F1-MEJ-004)
+  // Filtros y ordenación del historial de Emitidas (F4.1)
   const [issuedYear, setIssuedYear] = useState('all');
   const [issuedQuarter, setIssuedQuarter] = useState('all');
+  const [issuedKind, setIssuedKind] = useState('all');
+  const [issuedSort, setIssuedSort] = useState('issueDate_desc');
+  const [selectedIssuedIds, setSelectedIssuedIds] = useState([]);
+  const [isDownloadingZip, setIsDownloadingZip] = useState(false);
 
-  // Filtros específicos de Resumen Fiscal (F1-MEJ-007)
+  // Filtros específicos de Resumen Fiscal (F4.4)
   const [summaryYear, setSummaryYear] = useState('2026');
   const [summaryQuarter, setSummaryQuarter] = useState('all');
   const [summaryHouse, setSummaryHouse] = useState('all');
+  const [summaryChannel, setSummaryChannel] = useState('all');
+  const [summaryDateBasis, setSummaryDateBasis] = useState('issueDate');
+  const [isDownloadingSummaryZip, setIsDownloadingSummaryZip] = useState(false);
 
-  // Estado 100 % en memoria (sin escritura en Supabase)
+  // Configuración fiscal persistente en STAGING (con fallback visual inicial)
   const [fiscalConfig, setFiscalConfig] = useState(MOCK_FISCAL_CONFIG_DEFAULT);
-  const [allBookings] = useState(MOCK_PENDING_BOOKINGS);
-  const [drafts, setDrafts] = useState(MOCK_INITIAL_DRAFTS);
-  const [issuedInvoices, setIssuedInvoices] = useState(MOCK_INITIAL_ISSUED);
-  const [simCounter, setSimCounter] = useState(4);
+  const [configError, setConfigError] = useState('');
+
+  // Reservas reales desde public.bookings de STAGING (sin fallback a mocks)
+  const [allBookings, setAllBookings] = useState([]);
+  const [bookingsLoading, setBookingsLoading] = useState(true);
+  const [bookingsError, setBookingsError] = useState('');
+
+  // Borradores y facturas de prueba persistentes en STAGING (sin datos mock precargados)
+  const [drafts, setDrafts] = useState([]);
+  const [draftsLoading, setDraftsLoading] = useState(true);
+  const [draftsError, setDraftsError] = useState('');
+  const [deletingDraftId, setDeletingDraftId] = useState(null);
+  const [issuedInvoices, setIssuedInvoices] = useState([]);
+  const [issuedLoading, setIssuedLoading] = useState(true);
+  const [issuedError, setIssuedError] = useState('');
+  const [pdfActionDocId, setPdfActionDocId] = useState(null);
   const [pendingDeleteDraftId, setPendingDeleteDraftId] = useState(null);
   const confirmLockRef = useRef(false);
   const feedbackTimerRef = useRef(null);
@@ -88,10 +123,85 @@ const Invoicing = () => {
     isOpen: false,
     booking: null,
     draft: null,
+    rectifyingInvoice: null,
+    rectifiableSummary: null,
     readOnlyPreview: false
   });
   const [isConfigOpen, setIsConfigOpen] = useState(false);
+  const [paymentModalBookingId, setPaymentModalBookingId] = useState(null);
   const [simFeedback, setSimFeedback] = useState('');
+
+  const loadBookings = useCallback(async () => {
+    setBookingsLoading(true);
+    setBookingsError('');
+    try {
+      const data = await fetchInvoicingBookings();
+      setAllBookings(Array.isArray(data?.bookings) ? data.bookings : []);
+    } catch (err) {
+      setAllBookings([]);
+      setBookingsError(err?.message || 'No se pudieron cargar las reservas desde STAGING.');
+    } finally {
+      setBookingsLoading(false);
+    }
+  }, []);
+
+  const loadDrafts = useCallback(async () => {
+    setDraftsLoading(true);
+    setDraftsError('');
+    try {
+      const list = await fetchDrafts();
+      setDrafts(Array.isArray(list) ? list : []);
+    } catch (err) {
+      setDrafts([]);
+      setDraftsError(err?.message || 'No se pudieron cargar los borradores desde STAGING.');
+    } finally {
+      setDraftsLoading(false);
+    }
+  }, []);
+
+  const loadIssuedInvoices = useCallback(async () => {
+    setIssuedLoading(true);
+    setIssuedError('');
+    try {
+      const list = await fetchIssuedInvoices();
+      setIssuedInvoices(Array.isArray(list) ? list : []);
+    } catch (err) {
+      setIssuedInvoices([]);
+      setIssuedError(err?.message || 'No se pudieron cargar las facturas de prueba desde STAGING.');
+    } finally {
+      setIssuedLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const persisted = await fetchFiscalConfig();
+        if (!cancelled && persisted) {
+          setFiscalConfig((prev) => ({
+            ...prev,
+            ...persisted,
+            defaults: {
+              ...prev.defaults,
+              ...(persisted.defaults || {})
+            }
+          }));
+          setConfigError('');
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setConfigError(err?.message || 'No se pudo cargar la configuración fiscal desde STAGING.');
+        }
+      }
+    })();
+    loadBookings();
+    loadDrafts();
+    loadIssuedInvoices();
+    return () => {
+      cancelled = true;
+    };
+  }, [loadBookings, loadDrafts, loadIssuedInvoices]);
 
   const getHouseName = (id) =>
     fiscalConfig?.accommodations?.[id]?.commercialName ||
@@ -190,7 +300,17 @@ const Invoicing = () => {
     [drafts, houseFilter, channelFilter, dateFrom, dateTo, searchQuery]
   );
 
-  // Histórico ordenado de más reciente a más antigua por defecto + filtros de ejercicio y trimestre (F1-MEJ-004)
+  // Años disponibles dinámicamente en Emitidas
+  const availableIssuedYears = useMemo(() => {
+    const years = new Set(['2026', '2027']);
+    for (const inv of issuedInvoices) {
+      const y = (inv.issueDate || inv.operationDate || '').slice(0, 4);
+      if (/^\d{4}$/.test(y)) years.add(y);
+    }
+    return [...years].sort((a, b) => b.localeCompare(a));
+  }, [issuedInvoices]);
+
+  // Historial de facturas confirmadas (snapshots) con filtros combinables y ordenación (F4.1)
   const filteredIssued = useMemo(() => {
     return issuedInvoices
       .filter((inv) => {
@@ -200,14 +320,68 @@ const Invoicing = () => {
         const m = Number(dateStr.slice(5, 7));
         if (issuedYear !== 'all' && y !== String(issuedYear)) return false;
         if (issuedQuarter !== 'all' && `Q${Math.ceil(m / 3)}` !== issuedQuarter) return false;
+        if (issuedKind !== 'all' && inv.invoiceKind !== issuedKind) return false;
         return true;
       })
       .sort((a, b) => {
-        const cmpDate = (b.issueDate || '').localeCompare(a.issueDate || '');
-        if (cmpDate !== 0) return cmpDate;
-        return (b.simNumber || '').localeCompare(a.simNumber || '');
+        switch (issuedSort) {
+          case 'issueDate_asc': {
+            const c = (a.issueDate || '').localeCompare(b.issueDate || '');
+            return c !== 0 ? c : (a.simNumber || '').localeCompare(b.simNumber || '');
+          }
+          case 'number_asc':
+            return (a.simNumber || '').localeCompare(b.simNumber || '');
+          case 'number_desc':
+            return (b.simNumber || '').localeCompare(a.simNumber || '');
+          case 'customer_asc':
+            return (a.customer?.name || '').localeCompare(b.customer?.name || '', 'es');
+          case 'customer_desc':
+            return (b.customer?.name || '').localeCompare(a.customer?.name || '', 'es');
+          case 'amount_desc':
+            return Number(b.totalAmount || 0) - Number(a.totalAmount || 0);
+          case 'amount_asc':
+            return Number(a.totalAmount || 0) - Number(b.totalAmount || 0);
+          case 'issueDate_desc':
+          default: {
+            const c = (b.issueDate || '').localeCompare(a.issueDate || '');
+            return c !== 0 ? c : (b.simNumber || '').localeCompare(a.simNumber || '');
+          }
+        }
       });
-  }, [issuedInvoices, houseFilter, channelFilter, dateFrom, dateTo, searchQuery, issuedYear, issuedQuarter]);
+  }, [
+    issuedInvoices,
+    houseFilter,
+    channelFilter,
+    dateFrom,
+    dateTo,
+    searchQuery,
+    issuedYear,
+    issuedQuarter,
+    issuedKind,
+    issuedSort
+  ]);
+
+  const filteredIssuedIdSet = useMemo(() => new Set(filteredIssued.map((i) => i.id)), [filteredIssued]);
+  const selectedVisibleIds = useMemo(
+    () => selectedIssuedIds.filter((id) => filteredIssuedIdSet.has(id)),
+    [selectedIssuedIds, filteredIssuedIdSet]
+  );
+  const allFilteredSelected =
+    filteredIssued.length > 0 && selectedVisibleIds.length === filteredIssued.length;
+
+  const toggleSelectIssued = (id) => {
+    setSelectedIssuedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const toggleSelectAllFiltered = () => {
+    if (allFilteredSelected) {
+      setSelectedIssuedIds((prev) => prev.filter((id) => !filteredIssuedIdSet.has(id)));
+    } else {
+      setSelectedIssuedIds((prev) => [...new Set([...prev, ...filteredIssued.map((i) => i.id)])]);
+    }
+  };
 
   const kpiTotals = useMemo(
     () => computeFiscalSummary(filteredIssued, { houseId: 'all', year: 'all', quarter: 'all' }),
@@ -215,14 +389,17 @@ const Invoicing = () => {
   );
 
   const effectiveSummaryHouse = summaryHouse !== 'all' ? summaryHouse : houseFilter;
+  const effectiveSummaryChannel = summaryChannel !== 'all' ? summaryChannel : channelFilter;
   const fiscalSummary = useMemo(
     () =>
       computeFiscalSummary(issuedInvoices, {
         houseId: effectiveSummaryHouse,
+        channelId: effectiveSummaryChannel,
         year: summaryYear,
-        quarter: summaryQuarter
+        quarter: summaryQuarter,
+        dateBasis: summaryDateBasis
       }),
-    [issuedInvoices, effectiveSummaryHouse, summaryYear, summaryQuarter]
+    [issuedInvoices, effectiveSummaryHouse, effectiveSummaryChannel, summaryYear, summaryQuarter, summaryDateBasis]
   );
 
   const showTemporaryFeedback = (message, durationMs = 4500) => {
@@ -236,112 +413,356 @@ const Invoicing = () => {
     }, durationMs);
   };
 
+  // Relación entre facturas originales y sus rectificativas confirmadas (F4.2)
+  const rectificationsByOriginal = useMemo(() => {
+    const map = new Map();
+    for (const inv of issuedInvoices) {
+      if (inv.invoiceKind !== INVOICE_KINDS.RECTIFYING || !inv.rectifiedDocumentId) continue;
+      const list = map.get(inv.rectifiedDocumentId) || [];
+      list.push(inv);
+      map.set(inv.rectifiedDocumentId, list);
+    }
+    return map;
+  }, [issuedInvoices]);
+
+  const computeRectifiableSummary = useCallback(
+    (origInv) => {
+      if (!origInv) return null;
+      const rects = rectificationsByOriginal.get(origInv.id) || [];
+      const baseCents =
+        eurosToCents(origInv.taxBase || 0) +
+        rects.reduce((acc, r) => acc + eurosToCents(r.taxBase || 0), 0);
+      const vatCents =
+        eurosToCents(origInv.vatAmount || 0) +
+        rects.reduce((acc, r) => acc + eurosToCents(r.vatAmount || 0), 0);
+      const totalCents =
+        eurosToCents(origInv.totalAmount || 0) +
+        rects.reduce((acc, r) => acc + eurosToCents(r.totalAmount || 0), 0);
+      return {
+        count: rects.length,
+        rectifications: rects,
+        base: centsToEuros(baseCents),
+        vat: centsToEuros(vatCents),
+        total: centsToEuros(totalCents)
+      };
+    },
+    [rectificationsByOriginal]
+  );
+
   const openModalForBooking = (booking) => {
-    setModalState({ isOpen: true, booking, draft: null, readOnlyPreview: false });
+    setModalState({
+      isOpen: true,
+      booking,
+      draft: null,
+      rectifyingInvoice: null,
+      rectifiableSummary: null,
+      readOnlyPreview: false
+    });
   };
 
   const openModalForDraft = (draft) => {
+    if (draft.invoiceKind === INVOICE_KINDS.RECTIFYING && draft.rectifiedDocumentId) {
+      const orig = issuedInvoices.find((i) => i.id === draft.rectifiedDocumentId) || null;
+      setModalState({
+        isOpen: true,
+        booking: null,
+        draft,
+        rectifyingInvoice: orig,
+        rectifiableSummary: computeRectifiableSummary(orig),
+        readOnlyPreview: false
+      });
+      return;
+    }
     const originBooking = bookingsWithState.find((b) => b.id === draft.bookingId) || null;
-    setModalState({ isOpen: true, booking: originBooking, draft, readOnlyPreview: false });
+    setModalState({
+      isOpen: true,
+      booking: originBooking,
+      draft,
+      rectifyingInvoice: null,
+      rectifiableSummary: null,
+      readOnlyPreview: false
+    });
+  };
+
+  const openModalForRectification = (originalInvoice) => {
+    setModalState({
+      isOpen: true,
+      booking: null,
+      draft: null,
+      rectifyingInvoice: originalInvoice,
+      rectifiableSummary: computeRectifiableSummary(originalInvoice),
+      readOnlyPreview: false
+    });
   };
 
   const openReadOnlyPreview = (invoice) => {
-    const originBooking = bookingsWithState.find((b) => b.id === invoice.bookingId) || null;
-    setModalState({ isOpen: true, booking: originBooking, draft: invoice, readOnlyPreview: true });
+    // Usar exclusivamente los snapshots originales persistidos de la factura confirmada
+    setModalState({
+      isOpen: true,
+      booking: null,
+      draft: invoice,
+      rectifyingInvoice: null,
+      rectifiableSummary: null,
+      readOnlyPreview: true
+    });
   };
 
   const closeModal = () => {
-    setModalState({ isOpen: false, booking: null, draft: null, readOnlyPreview: false });
+    setModalState({
+      isOpen: false,
+      booking: null,
+      draft: null,
+      rectifyingInvoice: null,
+      rectifiableSummary: null,
+      readOnlyPreview: false
+    });
   };
 
-  // F1-MEJ-006 & F1.8.1: Guardar o editar borrador conserva el estado de borrador sin duplicar
-  const handleSaveDraft = (payload) => {
+  // F2.5: Guardar o editar borrador de forma persistente en STAGING (con cálculo y deduplicación en servidor)
+  const handleSaveDraft = async (payload) => {
+    const saved = await saveDraftApi(payload);
     setDrafts((prev) => {
-      const byId = prev.find((d) => d.id === payload.id);
-      if (byId) {
-        return prev.map((d) =>
-          d.id === payload.id
-            ? { ...payload, createdAt: d.createdAt || payload.createdAt, status: 'draft' }
-            : d
-        );
+      const exists = prev.some((d) => d.id === saved.id);
+      if (exists) {
+        return prev.map((d) => (d.id === saved.id ? saved : d));
       }
-      const byBookingAndKind = payload.bookingId
-        ? prev.find((d) => d.bookingId === payload.bookingId && d.invoiceKind === payload.invoiceKind)
-        : null;
-      if (byBookingAndKind) {
-        return prev.map((d) =>
-          d.id === byBookingAndKind.id
-            ? { ...payload, id: byBookingAndKind.id, createdAt: d.createdAt || payload.createdAt, status: 'draft' }
-            : d
-        );
-      }
-      return [{ ...payload, status: 'draft' }, ...prev];
+      return [saved, ...prev];
     });
+    setDraftsError('');
     closeModal();
     setActiveTab('drafts');
-    const completeness = evaluateDraftCompleteness(payload);
+    const completeness = evaluateDraftCompleteness(saved);
     showTemporaryFeedback(
       completeness.isComplete
-        ? 'Borrador guardado en memoria con datos completos (pendiente de confirmar simulación).'
-        : `Borrador guardado en memoria (datos incompletos: faltan ${completeness.missingFields.join(', ')}).`,
-      4000
+        ? 'Borrador guardado en STAGING con datos completos (sin numeración ni validez fiscal).'
+        : `Borrador guardado en STAGING (datos incompletos: faltan ${completeness.missingFields.join(', ')}).`,
+      4500
     );
   };
 
-  const handleConfirmSimulation = (payload) => {
+  // F3.1: Confirmación atómica de factura de prueba + generación y guardado de PDF en STAGING
+  const handleConfirmSimulation = async (payload) => {
     if (confirmLockRef.current) return;
     confirmLockRef.current = true;
-
-    const seriesPrefix =
-      fiscalConfig?.defaults?.seriesMode === 'shared'
-        ? fiscalConfig?.defaults?.seriesShared || 'SIM-2026'
-        : fiscalConfig?.accommodations?.[payload.houseId]?.seriesPrefix ||
-          (payload.houseId === 'valles' ? 'SIM-V2026' : 'SIM-G2026');
-    const nextSeq = String(simCounter).padStart(4, '0');
-    const simInvoice = {
-      ...payload,
-      id: `issued-sim-${Date.now()}-${nextSeq}`,
-      simNumber: `${seriesPrefix}-${nextSeq}`,
-      status: 'simulated_issued'
-    };
-
-    const matchedBooking = payload.bookingId
-      ? bookingsWithState.find((b) => b.id === payload.bookingId)
-      : null;
-    const prevInvoiced = Number(matchedBooking?.invoicingState?.invoicedAmount || 0);
-    const totalAfterSim = Number((prevInvoiced + Number(payload.totalAmount || 0)).toFixed(2));
-    const isFullyInvoiced =
-      payload.invoiceKind === INVOICE_KINDS.FULL ||
-      payload.invoiceKind === INVOICE_KINDS.FINAL ||
-      (matchedBooking && totalAfterSim >= Number(matchedBooking.totalAmount || 0) - 0.009);
-
-    setSimCounter((c) => c + 1);
-    setIssuedInvoices((prev) => [simInvoice, ...prev]);
-
-    if (matchedBooking && isFullyInvoiced) {
-      setDrafts((prev) =>
-        prev.filter((d) => d.id !== payload.id && d.bookingId !== matchedBooking.id)
+    try {
+      const { invoice, pdfOk, pdfError } = await issueTestInvoiceApi(payload);
+      setIssuedInvoices((prev) => [invoice, ...prev.filter((i) => i.id !== invoice.id)]);
+      setDrafts((prev) => prev.filter((d) => d.id !== payload.id && d.id !== invoice.id));
+      setIssuedError('');
+      loadBookings();
+      closeModal();
+      setActiveTab('issued');
+      showTemporaryFeedback(
+        pdfOk
+          ? `Factura de prueba ${invoice.simNumber} confirmada y PDF generado correctamente en STAGING (sin validez fiscal).`
+          : `Factura de prueba ${invoice.simNumber} confirmada, pero falló el PDF (${pdfError || 'error'}). Puedes pulsar «Reintentar PDF» sin emitir otra factura.`,
+        6500
       );
-    } else {
-      setDrafts((prev) => prev.filter((d) => d.id !== payload.id));
-    }
-
-    closeModal();
-    setActiveTab('issued');
-    showTemporaryFeedback(
-      `Simulación confirmada correctamente (${simInvoice.simNumber}) — documento añadido al histórico simulado sin validez fiscal.`,
-      5000
-    );
-
-    setTimeout(() => {
+    } finally {
       confirmLockRef.current = false;
-    }, 300);
+    }
   };
 
-  const handleConfirmDeleteDraft = (draftId) => {
-    setDrafts((prev) => prev.filter((d) => d.id !== draftId));
-    setPendingDeleteDraftId(null);
-    showTemporaryFeedback('Borrador eliminado de la memoria de simulación.', 3500);
+  const handleOpenInvoicePdf = async (inv, { download = false } = {}) => {
+    if (pdfActionDocId) return;
+    setPdfActionDocId(inv.id);
+    setIssuedError('');
+    try {
+      const { signedUrl, filename } = await getInvoicePdfUrlApi(inv.id, { download });
+      if (download) {
+        const a = document.createElement('a');
+        a.href = signedUrl;
+        a.download = filename || `${inv.simNumber}.pdf`;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      } else {
+        window.open(signedUrl, '_blank', 'noopener,noreferrer');
+      }
+    } catch (err) {
+      setIssuedError(err?.message || 'No se pudo abrir el PDF de la factura.');
+    } finally {
+      setPdfActionDocId(null);
+    }
+  };
+
+  const handleDownloadSelectedZip = async () => {
+    if (isDownloadingZip || selectedVisibleIds.length === 0) return;
+    setIsDownloadingZip(true);
+    setIssuedError('');
+    try {
+      const { blob, filename } = await downloadInvoicesZipApi(selectedVisibleIds);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      showTemporaryFeedback(
+        `Archivo ZIP descargado con ${selectedVisibleIds.length} ${selectedVisibleIds.length === 1 ? 'factura original' : 'facturas originales'}.`,
+        4000
+      );
+    } catch (err) {
+      setIssuedError(err?.message || 'No se pudo descargar el archivo ZIP.');
+    } finally {
+      setIsDownloadingZip(false);
+    }
+  };
+
+  const handleExportFilteredCsv = () => {
+    if (filteredIssued.length === 0) return;
+    const csvContent = buildIssuedInvoicesCsv(filteredIssued, {
+      getHouseName,
+      getChannelName
+    });
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const today = new Date().toISOString().slice(0, 10);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `historial-facturas-prueba-${today}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    showTemporaryFeedback(
+      `Exportado CSV compatible con Excel con ${filteredIssued.length} ${filteredIssued.length === 1 ? 'factura' : 'facturas'}.`,
+      3500
+    );
+  };
+
+  const getSummaryPeriodTag = () => {
+    const y = summaryYear === 'all' ? 'todos' : summaryYear;
+    const q = summaryQuarter === 'all' ? 'anual' : summaryQuarter;
+    return `${y}-${q}`;
+  };
+
+  const buildSummaryCsvFiles = () => {
+    const tag = getSummaryPeriodTag();
+    const houseLabel =
+      effectiveSummaryHouse === 'all' ? 'Todas las casas' : getHouseName(effectiveSummaryHouse);
+    const channelLabel =
+      effectiveSummaryChannel === 'all'
+        ? 'Todos los canales'
+        : getChannelName(effectiveSummaryChannel);
+    const invoicesCsv = buildIssuedInvoicesCsv(fiscalSummary.filteredInvoices, {
+      getHouseName,
+      getChannelName
+    });
+    const summaryCsv = buildFiscalSummaryCsv(fiscalSummary, {
+      year: summaryYear,
+      quarter: summaryQuarter,
+      houseLabel,
+      channelLabel,
+      dateBasis: summaryDateBasis,
+      getHouseName
+    });
+    return {
+      tag,
+      invoicesCsvName: `registro-facturas-prueba-${tag}.csv`,
+      invoicesCsv,
+      summaryCsvName: `resumen-fiscal-prueba-${tag}.csv`,
+      summaryCsv
+    };
+  };
+
+  const triggerCsvDownload = (content, filename) => {
+    const blob = new Blob([content], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  };
+
+  const handleExportSummaryInvoicesCsv = () => {
+    const { invoicesCsv, invoicesCsvName } = buildSummaryCsvFiles();
+    triggerCsvDownload(invoicesCsv, invoicesCsvName);
+    showTemporaryFeedback(
+      `Exportado registro CSV del periodo (${fiscalSummary.documentsCount} facturas, sin validez fiscal).`,
+      3500
+    );
+  };
+
+  const handleExportSummaryBreakdownCsv = () => {
+    const { summaryCsv, summaryCsvName } = buildSummaryCsvFiles();
+    triggerCsvDownload(summaryCsv, summaryCsvName);
+    showTemporaryFeedback('Exportado CSV de resumen fiscal desglosado (sin validez fiscal).', 3500);
+  };
+
+  const handleDownloadSummaryZip = async () => {
+    if (isDownloadingSummaryZip) return;
+    setIsDownloadingSummaryZip(true);
+    setIssuedError('');
+    try {
+      const { tag, invoicesCsvName, invoicesCsv, summaryCsvName, summaryCsv } = buildSummaryCsvFiles();
+      const ids = fiscalSummary.filteredInvoices.map((i) => i.id);
+      const { blob, filename } = await downloadInvoicesZipApi(ids, {
+        extraFiles: [
+          { name: invoicesCsvName, content: invoicesCsv },
+          { name: summaryCsvName, content: summaryCsv }
+        ],
+        zipName: `documentacion-gestoria-prueba-${tag}.zip`
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      showTemporaryFeedback(
+        `ZIP de gestoría descargado (${ids.length} PDFs originales + 2 CSVs del periodo).`,
+        4500
+      );
+    } catch (err) {
+      setIssuedError(err?.message || 'No se pudo descargar el paquete ZIP del periodo.');
+    } finally {
+      setIsDownloadingSummaryZip(false);
+    }
+  };
+
+  const handleRetryInvoicePdf = async (inv) => {
+    if (pdfActionDocId) return;
+    setPdfActionDocId(inv.id);
+    setIssuedError('');
+    try {
+      const { invoice, pdfOk, pdfError } = await retryInvoicePdfApi(inv.id);
+      setIssuedInvoices((prev) => prev.map((i) => (i.id === invoice.id ? invoice : i)));
+      if (pdfOk) {
+        showTemporaryFeedback(`PDF generado correctamente para ${invoice.simNumber}.`, 4500);
+      } else {
+        setIssuedError(pdfError || 'No se pudo regenerar el PDF.');
+      }
+    } catch (err) {
+      setIssuedError(err?.message || 'No se pudo reintentar la generación del PDF.');
+    } finally {
+      setPdfActionDocId(null);
+    }
+  };
+
+  const handleConfirmDeleteDraft = async (draftId) => {
+    if (deletingDraftId) return;
+    setDeletingDraftId(draftId);
+    setDraftsError('');
+    try {
+      await deleteDraftApi(draftId);
+      setDrafts((prev) => prev.filter((d) => d.id !== draftId));
+      setPendingDeleteDraftId(null);
+      showTemporaryFeedback('Borrador eliminado correctamente de STAGING.', 3500);
+    } catch (err) {
+      setDraftsError(err?.message || 'No se pudo eliminar el borrador en STAGING.');
+    } finally {
+      setDeletingDraftId(null);
+    }
   };
 
   const modalAdvanceFromHistory = useMemo(() => {
@@ -429,8 +850,155 @@ const Invoicing = () => {
         }}
       >
         <AlertTriangle size={18} style={{ flexShrink: 0 }} />
-        <span>MODO SIMULACIÓN — Datos ficticios. No se emiten facturas fiscales reales.</span>
+        <span>ENTORNO DE PRUEBAS (STAGING) — Datos fiscales ficticios. No se emiten ni numeran facturas fiscales reales.</span>
       </div>
+
+      {configError && (
+        <div
+          role="alert"
+          data-testid="config-load-error"
+          style={{
+            backgroundColor: '#fef2f2',
+            border: '1px solid #fca5a5',
+            borderRadius: 'var(--radius-sm)',
+            padding: '0.62rem 0.95rem',
+            color: '#991b1b',
+            fontSize: '0.84rem',
+            fontWeight: 600
+          }}
+        >
+          {configError}
+        </div>
+      )}
+
+      {bookingsError && (
+        <div
+          role="alert"
+          data-testid="bookings-load-error"
+          style={{
+            backgroundColor: '#fef2f2',
+            border: '1px solid #fca5a5',
+            borderRadius: 'var(--radius-sm)',
+            padding: '0.68rem 0.95rem',
+            color: '#991b1b',
+            fontSize: '0.84rem',
+            fontWeight: 600,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '0.75rem',
+            flexWrap: 'wrap'
+          }}
+        >
+          <span>{bookingsError}</span>
+          <button
+            type="button"
+            onClick={loadBookings}
+            data-testid="retry-bookings-btn"
+            style={{
+              padding: '0.35rem 0.72rem',
+              borderRadius: 'var(--radius-sm)',
+              border: '1px solid #dc2626',
+              backgroundColor: 'white',
+              color: '#991b1b',
+              fontWeight: 700,
+              fontSize: '0.78rem',
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '0.35rem'
+            }}
+          >
+            <RefreshCw size={13} /> Reintentar
+          </button>
+        </div>
+      )}
+
+      {draftsError && (
+        <div
+          role="alert"
+          data-testid="drafts-load-error"
+          style={{
+            backgroundColor: '#fef2f2',
+            border: '1px solid #fca5a5',
+            borderRadius: 'var(--radius-sm)',
+            padding: '0.68rem 0.95rem',
+            color: '#991b1b',
+            fontSize: '0.84rem',
+            fontWeight: 600,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '0.75rem',
+            flexWrap: 'wrap'
+          }}
+        >
+          <span>{draftsError}</span>
+          <button
+            type="button"
+            onClick={loadDrafts}
+            data-testid="retry-drafts-btn"
+            style={{
+              padding: '0.35rem 0.72rem',
+              borderRadius: 'var(--radius-sm)',
+              border: '1px solid #dc2626',
+              backgroundColor: 'white',
+              color: '#991b1b',
+              fontWeight: 700,
+              fontSize: '0.78rem',
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '0.35rem'
+            }}
+          >
+            <RefreshCw size={13} /> Reintentar
+          </button>
+        </div>
+      )}
+
+      {issuedError && (
+        <div
+          role="alert"
+          data-testid="issued-load-error"
+          style={{
+            backgroundColor: '#fef2f2',
+            border: '1px solid #fca5a5',
+            borderRadius: 'var(--radius-sm)',
+            padding: '0.68rem 0.95rem',
+            color: '#991b1b',
+            fontSize: '0.84rem',
+            fontWeight: 600,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '0.75rem',
+            flexWrap: 'wrap'
+          }}
+        >
+          <span>{issuedError}</span>
+          <button
+            type="button"
+            onClick={loadIssuedInvoices}
+            data-testid="retry-issued-btn"
+            style={{
+              padding: '0.35rem 0.72rem',
+              borderRadius: 'var(--radius-sm)',
+              border: '1px solid #dc2626',
+              backgroundColor: 'white',
+              color: '#991b1b',
+              fontWeight: 700,
+              fontSize: '0.78rem',
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '0.35rem'
+            }}
+          >
+            <RefreshCw size={13} /> Reintentar
+          </button>
+        </div>
+      )}
 
       {simFeedback && (
         <div
@@ -619,7 +1187,15 @@ const Invoicing = () => {
             </div>
           </div>
 
-          {filteredPending.length === 0 ? (
+          {bookingsLoading ? (
+            <div style={{ ...cardStyle, textAlign: 'center', color: 'var(--color-text-muted)', padding: '2rem' }}>
+              Cargando reservas desde STAGING...
+            </div>
+          ) : bookingsError ? (
+            <div style={{ ...cardStyle, textAlign: 'center', color: '#991b1b', padding: '2rem' }}>
+              No se han podido recuperar las reservas de STAGING. Pulsa «Reintentar» para volver a intentarlo.
+            </div>
+          ) : filteredPending.length === 0 ? (
             <div style={{ ...cardStyle, textAlign: 'center', color: 'var(--color-text-muted)', padding: '2rem' }}>
               No hay reservas pendientes de facturar para los filtros seleccionados.
             </div>
@@ -627,6 +1203,7 @@ const Invoicing = () => {
             filteredPending.map((b) => {
               const st = b.invoicingState;
               const houseColor = getHouseColor(b.houseId);
+              const isAmountPending = Boolean(b.needsAmountCompletion || st.totalAmount <= 0);
               return (
                 <div
                   key={b.id}
@@ -645,6 +1222,14 @@ const Invoicing = () => {
                       <span style={{ fontSize: '0.71rem', fontWeight: 700, backgroundColor: HOUSE_COLORS[b.houseId]?.soft || '#f8fafc', color: houseColor, padding: '2px 8px', borderRadius: '999px', border: `1px solid ${houseColor}33` }}>
                         {getHouseName(b.houseId)}
                       </span>
+                      {isAmountPending && (
+                        <span
+                          data-testid={`pending-amount-badge-${b.id}`}
+                          style={{ fontSize: '0.71rem', fontWeight: 700, backgroundColor: '#fef3c7', color: '#92400e', padding: '2px 8px', borderRadius: '999px', border: '1px solid #fcd34d' }}
+                        >
+                          Importe pendiente de completar
+                        </span>
+                      )}
                       {st.billingStatus === 'partial' && (
                         <span style={{ fontSize: '0.71rem', fontWeight: 700, backgroundColor: '#fef3c7', color: '#92400e', padding: '2px 8px', borderRadius: '999px' }}>
                           Facturada parcialmente
@@ -666,26 +1251,71 @@ const Invoicing = () => {
                         Total reserva: <strong className="inv-money">{formatCurrencyES(st.totalAmount)}</strong>
                       </span>
                       <span>
-                        Ya facturado: <strong className="inv-money" style={{ color: st.invoicedAmount > 0 ? '#166534' : 'var(--color-text-muted)' }}>{formatCurrencyES(st.invoicedAmount)}</strong>
+                        Anticipo solicitado: <strong className="inv-money">{formatCurrencyES(b.deposit || 0)}</strong>
                       </span>
                       <span>
-                        Pendiente: <strong className="inv-money" style={{ color: '#0369a1' }}>{formatCurrencyES(st.pendingAmount)}</strong>
+                        Total cobrado:{' '}
+                        <strong className="inv-money" style={{ color: (b.totalCollected || 0) > 0 ? '#166534' : 'var(--color-text-muted)' }}>
+                          {formatCurrencyES(b.totalCollected || 0)}
+                        </strong>
+                      </span>
+                      <span>
+                        Pendiente de cobrar:{' '}
+                        <strong className="inv-money" style={{ color: (b.pendingToCollect ?? st.totalAmount) > 0 ? '#92400e' : '#166534' }}>
+                          {formatCurrencyES(b.pendingToCollect ?? st.totalAmount)}
+                        </strong>
                       </span>
                     </div>
 
-                    {(st.depositCollected > 0 || st.advanceInvoiced > 0) && (
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem', fontSize: '0.76rem', color: 'var(--color-text-muted)', marginTop: '0.22rem' }}>
-                        <span>
-                          Anticipo cobrado: <strong className="inv-money">{formatCurrencyES(st.depositCollected)}</strong>
-                        </span>
-                        <span>
-                          Anticipo facturado: <strong className="inv-money" style={{ color: st.advanceInvoiced > 0 ? '#92400e' : 'var(--color-text-muted)' }}>{formatCurrencyES(st.advanceInvoiced)}</strong>
-                        </span>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem', fontSize: '0.78rem', color: 'var(--color-text-muted)', marginTop: '0.24rem' }}>
+                      <span>
+                        Anticipo facturado:{' '}
+                        <strong className="inv-money" style={{ color: st.advanceInvoiced > 0 ? '#92400e' : 'var(--color-text-muted)' }}>
+                          {formatCurrencyES(st.advanceInvoiced)}
+                        </strong>
+                      </span>
+                      <span>
+                        Total facturado:{' '}
+                        <strong className="inv-money" style={{ color: st.invoicedAmount > 0 ? '#166534' : 'var(--color-text-muted)' }}>
+                          {formatCurrencyES(st.invoicedAmount)}
+                        </strong>
+                      </span>
+                      <span>
+                        Pendiente de facturar:{' '}
+                        <strong className="inv-money" style={{ color: '#0369a1' }}>
+                          {formatCurrencyES(st.pendingAmount)}
+                        </strong>
+                      </span>
+                    </div>
+
+                    {st.fullyInvoicedByAdvances && (
+                      <div style={{ fontSize: '0.74rem', color: '#166534', fontWeight: 600, marginTop: '0.25rem' }}>
+                        Reserva totalmente facturada mediante anticipos (tratamiento documental final pendiente de validación fiscal).
                       </div>
                     )}
                   </div>
 
-                  <div className="inv-card-actions">
+                  <div className="inv-card-actions" style={{ display: 'flex', gap: '0.45rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      onClick={() => setPaymentModalBookingId(b.id)}
+                      data-testid={`payments-btn-${b.id}`}
+                      style={{
+                        padding: '0.55rem 0.85rem',
+                        borderRadius: 'var(--radius-sm)',
+                        border: '1px solid var(--color-border)',
+                        backgroundColor: 'white',
+                        color: 'var(--color-text)',
+                        fontWeight: 600,
+                        fontSize: '0.82rem',
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '0.38rem'
+                      }}
+                    >
+                      <Wallet size={15} /> Registrar cobro
+                    </button>
                     <button
                       type="button"
                       onClick={() => (b.existingDraft ? openModalForDraft(b.existingDraft) : openModalForBooking(b))}
@@ -730,9 +1360,13 @@ const Invoicing = () => {
             Los borradores permanecen en esta pestaña aunque se completen sus datos hasta que confirmes la simulación o los elimines expresamente. No suman al total facturado ni al IVA.
           </div>
 
-          {filteredDrafts.length === 0 ? (
+          {draftsLoading ? (
             <div style={{ ...cardStyle, textAlign: 'center', color: 'var(--color-text-muted)', padding: '2rem' }}>
-              No hay borradores en memoria para los filtros seleccionados.
+              Cargando borradores guardados en STAGING...
+            </div>
+          ) : filteredDrafts.length === 0 ? (
+            <div style={{ ...cardStyle, textAlign: 'center', color: 'var(--color-text-muted)', padding: '2rem' }}>
+              No hay borradores guardados en STAGING para los filtros seleccionados.
             </div>
           ) : (
             filteredDrafts.map((d) => {
@@ -796,6 +1430,7 @@ const Invoicing = () => {
                         <button
                           type="button"
                           onClick={() => handleConfirmDeleteDraft(d.id)}
+                          disabled={deletingDraftId === d.id}
                           data-testid={`confirm-delete-draft-${d.id}`}
                           style={{
                             padding: '0.46rem 0.78rem',
@@ -805,10 +1440,11 @@ const Invoicing = () => {
                             color: 'white',
                             fontWeight: 700,
                             fontSize: '0.78rem',
-                            cursor: 'pointer'
+                            cursor: deletingDraftId === d.id ? 'not-allowed' : 'pointer',
+                            opacity: deletingDraftId === d.id ? 0.65 : 1
                           }}
                         >
-                          Confirmar eliminación
+                          {deletingDraftId === d.id ? 'Eliminando...' : 'Confirmar eliminación'}
                         </button>
                         <button
                           type="button"
@@ -876,23 +1512,26 @@ const Invoicing = () => {
         </div>
       )}
 
-      {/* 3. EMITIDAS SIMULADAS (F1-MEJ-004) */}
+      {/* 3. HISTORIAL DE FACTURAS EMITIDAS (F4.1) */}
       {activeTab === 'issued' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.7rem' }}>
-          <div style={{ ...cardStyle, display: 'flex', flexWrap: 'wrap', gap: '0.7rem', alignItems: 'end', justifyContent: 'space-between' }}>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.7rem', alignItems: 'end' }}>
-              <div style={{ minWidth: '125px' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+          {/* Filtros específicos y ordenación */}
+          <div style={{ ...cardStyle, display: 'flex', flexDirection: 'column', gap: '0.7rem' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))', gap: '0.65rem', alignItems: 'end' }}>
+              <div>
                 <label style={{ display: 'block', fontSize: '0.73rem', fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: '0.2rem' }}>
                   Ejercicio
                 </label>
                 <select value={issuedYear} onChange={(e) => setIssuedYear(e.target.value)} style={filterInputStyle} data-testid="issued-year-filter">
                   <option value="all">Todos</option>
-                  <option value="2026">2026</option>
+                  {availableIssuedYears.map((y) => (
+                    <option key={y} value={y}>{y}</option>
+                  ))}
                 </select>
               </div>
-              <div style={{ minWidth: '150px' }}>
+              <div>
                 <label style={{ display: 'block', fontSize: '0.73rem', fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: '0.2rem' }}>
-                  Trimestre (fecha emisión)
+                  Trimestre (emisión)
                 </label>
                 <select value={issuedQuarter} onChange={(e) => setIssuedQuarter(e.target.value)} style={filterInputStyle} data-testid="issued-quarter-filter">
                   <option value="all">Todo el año</option>
@@ -902,73 +1541,357 @@ const Invoicing = () => {
                   <option value="Q4">4T (Oct - Dic)</option>
                 </select>
               </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.73rem', fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: '0.2rem' }}>
+                  Tipo de factura
+                </label>
+                <select value={issuedKind} onChange={(e) => setIssuedKind(e.target.value)} style={filterInputStyle} data-testid="issued-kind-filter">
+                  <option value="all">Todos los tipos</option>
+                  <option value={INVOICE_KINDS.FULL}>Íntegra</option>
+                  <option value={INVOICE_KINDS.ADVANCE}>Anticipo</option>
+                  <option value={INVOICE_KINDS.FINAL}>Final</option>
+                  <option value={INVOICE_KINDS.RECTIFYING}>Rectificativa</option>
+                </select>
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.73rem', fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: '0.2rem' }}>
+                  Ordenar por
+                </label>
+                <select value={issuedSort} onChange={(e) => setIssuedSort(e.target.value)} style={filterInputStyle} data-testid="issued-sort-select">
+                  <option value="issueDate_desc">Fecha emisión (más recientes)</option>
+                  <option value="issueDate_asc">Fecha emisión (más antiguas)</option>
+                  <option value="number_desc">Número de factura (desc.)</option>
+                  <option value="number_asc">Número de factura (asc.)</option>
+                  <option value="customer_asc">Cliente (A - Z)</option>
+                  <option value="customer_desc">Cliente (Z - A)</option>
+                  <option value="amount_desc">Importe (mayor a menor)</option>
+                  <option value="amount_asc">Importe (menor a mayor)</option>
+                </select>
+              </div>
             </div>
-            <div style={{ fontSize: '0.76rem', color: 'var(--color-text-muted)' }}>
-              Ordenadas de más reciente a más antigua · Documentos confirmados en modo solo consulta.
+
+            {/* Totales del listado filtrado */}
+            <div
+              data-testid="issued-filtered-totals"
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(135px, 1fr))',
+                gap: '0.55rem',
+                backgroundColor: '#f8fafc',
+                border: '1px solid var(--color-border)',
+                borderRadius: 'var(--radius-sm)',
+                padding: '0.6rem 0.8rem'
+              }}
+            >
+              <div>
+                <div style={{ fontSize: '0.69rem', fontWeight: 700, color: 'var(--color-text-muted)', textTransform: 'uppercase' }}>
+                  Facturas filtradas
+                </div>
+                <div data-testid="issued-total-count" style={{ fontSize: '1.05rem', fontWeight: 800, color: 'var(--color-primary)' }}>
+                  {filteredIssued.length}
+                </div>
+              </div>
+              <div>
+                <div style={{ fontSize: '0.69rem', fontWeight: 700, color: 'var(--color-text-muted)', textTransform: 'uppercase' }}>
+                  Base imponible
+                </div>
+                <div data-testid="issued-total-base" className="inv-money" style={{ fontSize: '1.05rem', fontWeight: 800, color: 'var(--color-text)' }}>
+                  {formatCurrencyES(kpiTotals.taxBase)}
+                </div>
+              </div>
+              <div>
+                <div style={{ fontSize: '0.69rem', fontWeight: 700, color: 'var(--color-text-muted)', textTransform: 'uppercase' }}>
+                  IVA repercutido
+                </div>
+                <div data-testid="issued-total-vat" className="inv-money" style={{ fontSize: '1.05rem', fontWeight: 800, color: '#b45309' }}>
+                  {formatCurrencyES(kpiTotals.vatAmount)}
+                </div>
+              </div>
+              <div>
+                <div style={{ fontSize: '0.69rem', fontWeight: 700, color: 'var(--color-text-muted)', textTransform: 'uppercase' }}>
+                  Importe total
+                </div>
+                <div data-testid="issued-total-gross" className="inv-money" style={{ fontSize: '1.05rem', fontWeight: 800, color: 'var(--color-primary)' }}>
+                  {formatCurrencyES(kpiTotals.totalAmount)}
+                </div>
+              </div>
+            </div>
+
+            {/* Barra de selección múltiple y exportación (ZIP + CSV) */}
+            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '0.6rem' }}>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.8rem', fontWeight: 600, color: 'var(--color-text)', cursor: filteredIssued.length ? 'pointer' : 'default' }}>
+                <input
+                  type="checkbox"
+                  checked={allFilteredSelected}
+                  onChange={toggleSelectAllFiltered}
+                  disabled={filteredIssued.length === 0}
+                  data-testid="select-all-issued-checkbox"
+                  style={{ width: '16px', height: '16px', accentColor: 'var(--color-primary)', cursor: 'pointer' }}
+                />
+                <span>
+                  Seleccionar todas las filtradas ({selectedVisibleIds.length}/{filteredIssued.length})
+                </span>
+              </label>
+
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center' }}>
+                <button
+                  type="button"
+                  onClick={handleDownloadSelectedZip}
+                  disabled={selectedVisibleIds.length === 0 || isDownloadingZip}
+                  data-testid="download-selected-zip-btn"
+                  style={{
+                    padding: '0.48rem 0.85rem',
+                    borderRadius: 'var(--radius-sm)',
+                    border: 'none',
+                    backgroundColor: selectedVisibleIds.length > 0 ? 'var(--color-primary)' : '#cbd5e1',
+                    color: 'white',
+                    fontWeight: 700,
+                    fontSize: '0.8rem',
+                    cursor: selectedVisibleIds.length === 0 || isDownloadingZip ? 'not-allowed' : 'pointer',
+                    opacity: isDownloadingZip ? 0.7 : 1,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '0.38rem'
+                  }}
+                >
+                  <FileArchive size={15} />
+                  {isDownloadingZip
+                    ? 'Generando ZIP...'
+                    : `Descargar ZIP (${selectedVisibleIds.length})`}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleExportFilteredCsv}
+                  disabled={filteredIssued.length === 0}
+                  data-testid="export-filtered-csv-btn"
+                  style={{
+                    padding: '0.48rem 0.85rem',
+                    borderRadius: 'var(--radius-sm)',
+                    border: '1px solid var(--color-primary)',
+                    backgroundColor: 'white',
+                    color: 'var(--color-primary)',
+                    fontWeight: 700,
+                    fontSize: '0.8rem',
+                    cursor: filteredIssued.length === 0 ? 'not-allowed' : 'pointer',
+                    opacity: filteredIssued.length === 0 ? 0.55 : 1,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '0.38rem'
+                  }}
+                >
+                  <FileSpreadsheet size={15} /> Exportar CSV (Excel)
+                </button>
+              </div>
             </div>
           </div>
 
-          {filteredIssued.length === 0 ? (
+          {issuedLoading ? (
+            <div style={{ ...cardStyle, textAlign: 'center', color: 'var(--color-text-muted)', padding: '2rem' }}>
+              Cargando facturas de prueba desde STAGING...
+            </div>
+          ) : filteredIssued.length === 0 ? (
             <div style={{ ...cardStyle, textAlign: 'center', color: 'var(--color-text-muted)', padding: '2rem' }}>
               No hay documentos simulados emitidos para los filtros seleccionados.
             </div>
           ) : (
             filteredIssued.map((inv) => {
               const houseColor = getHouseColor(inv.houseId);
+              const isSelected = selectedIssuedIds.includes(inv.id);
+              const isRect = inv.invoiceKind === INVOICE_KINDS.RECTIFYING;
+              const rectSummary = !isRect ? computeRectifiableSummary(inv) : null;
               return (
                 <div
                   key={inv.id}
                   className="inv-card-row"
                   style={{
                     ...cardStyle,
-                    borderLeft: `4px solid ${houseColor}`
+                    borderLeft: `4px solid ${isRect ? '#b91c1c' : houseColor}`,
+                    backgroundColor: isSelected ? '#f8fafc' : 'white'
                   }}
                 >
-                  <div style={{ flex: 1, minWidth: '220px' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
-                      <span style={{ fontFamily: 'monospace', fontWeight: 800, color: houseColor }}>
-                        {inv.simNumber}
-                      </span>
-                      <strong>{inv.customer?.name}</strong>
-                      <span style={{ fontSize: '0.71rem', fontWeight: 700, backgroundColor: HOUSE_COLORS[inv.houseId]?.soft || '#f8fafc', color: houseColor, padding: '2px 8px', borderRadius: '999px', border: `1px solid ${houseColor}33` }}>
-                        {getHouseName(inv.houseId)}
-                      </span>
-                      <span style={{ fontSize: '0.71rem', fontWeight: 700, backgroundColor: '#dcfce7', color: '#166534', padding: '2px 8px', borderRadius: '999px' }}>
-                        Simulada · {KIND_BADGE[inv.invoiceKind] || inv.invoiceKind}
-                      </span>
-                    </div>
-                    <div style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)', marginTop: '0.22rem' }}>
-                      Emisión: <strong>{formatDateES(inv.issueDate)}</strong> · Operación: {formatDateES(inv.operationDate)} · Ref. {inv.bookingReference}
-                    </div>
-                    <div style={{ fontSize: '0.81rem', marginTop: '0.22rem', display: 'flex', flexWrap: 'wrap', gap: '0.7rem' }}>
-                      <span>Base: <strong className="inv-money">{formatCurrencyES(inv.taxBase)}</strong></span>
-                      <span>
-                        IVA: <strong className="inv-money">{inv.taxTreatment === TAX_TREATMENTS.EXEMPT ? 'Exento' : `${inv.vatRate} % (${formatCurrencyES(inv.vatAmount)})`}</strong>
-                      </span>
-                      <span>Total: <strong className="inv-money" style={{ color: houseColor }}>{formatCurrencyES(inv.totalAmount)}</strong></span>
+                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.65rem', flex: 1, minWidth: '220px' }}>
+                    <input
+                      type="checkbox"
+                      checked={isSelected}
+                      onChange={() => toggleSelectIssued(inv.id)}
+                      aria-label={`Seleccionar factura ${inv.simNumber}`}
+                      data-testid={`select-issued-${inv.simNumber}`}
+                      style={{ width: '17px', height: '17px', marginTop: '0.2rem', accentColor: houseColor, cursor: 'pointer', flexShrink: 0 }}
+                    />
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                        <span style={{ fontFamily: 'monospace', fontWeight: 800, color: isRect ? '#991b1b' : houseColor }}>
+                          {inv.simNumber}
+                        </span>
+                        <strong>{inv.customer?.name}</strong>
+                        {inv.customer?.taxId && (
+                          <span style={{ fontSize: '0.73rem', fontFamily: 'monospace', color: 'var(--color-text-muted)' }}>
+                            ({inv.customer.taxId})
+                          </span>
+                        )}
+                        <span style={{ fontSize: '0.71rem', fontWeight: 700, backgroundColor: HOUSE_COLORS[inv.houseId]?.soft || '#f8fafc', color: houseColor, padding: '2px 8px', borderRadius: '999px', border: `1px solid ${houseColor}33` }}>
+                          {getHouseName(inv.houseId)}
+                        </span>
+                        <span
+                          style={{
+                            fontSize: '0.71rem',
+                            fontWeight: 700,
+                            backgroundColor: isRect ? '#fee2e2' : '#dcfce7',
+                            color: isRect ? '#991b1b' : '#166534',
+                            padding: '2px 8px',
+                            borderRadius: '999px'
+                          }}
+                        >
+                          Prueba (sin validez fiscal) · {KIND_BADGE[inv.invoiceKind] || inv.invoiceKind}
+                        </span>
+                        {isRect && inv.rectifiedDocumentNumber && (
+                          <span
+                            data-testid={`rectifies-badge-${inv.simNumber}`}
+                            style={{ fontSize: '0.71rem', fontWeight: 700, backgroundColor: '#fffbeb', color: '#92400e', padding: '2px 8px', borderRadius: '999px', border: '1px solid #fcd34d' }}
+                          >
+                            Rectifica a {inv.rectifiedDocumentNumber} ({formatDateES(inv.rectifiedDocumentDate)})
+                          </span>
+                        )}
+                        {!isRect && rectSummary && rectSummary.count > 0 && (
+                          <span
+                            data-testid={`rectified-summary-${inv.simNumber}`}
+                            style={{ fontSize: '0.71rem', fontWeight: 700, backgroundColor: '#fef2f2', color: '#991b1b', padding: '2px 8px', borderRadius: '999px', border: '1px solid #fca5a5' }}
+                          >
+                            Rectificada ({rectSummary.count}) · Neto: {formatCurrencyES(rectSummary.total)}
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)', marginTop: '0.22rem' }}>
+                        Emisión: <strong>{formatDateES(inv.issueDate)}</strong> · Operación: {formatDateES(inv.operationDate)} · {getChannelName(inv.channelId)} · Ref. {inv.bookingReference}
+                      </div>
+                      {isRect && inv.rectificationReason && (
+                        <div style={{ fontSize: '0.76rem', color: '#7f1d1d', marginTop: '0.18rem' }}>
+                          Motivo: {inv.rectificationReason}
+                        </div>
+                      )}
+                      <div style={{ fontSize: '0.81rem', marginTop: '0.22rem', display: 'flex', flexWrap: 'wrap', gap: '0.7rem' }}>
+                        <span>Base: <strong className="inv-money" style={{ color: Number(inv.taxBase) < 0 ? '#991b1b' : undefined }}>{formatCurrencyES(inv.taxBase)}</strong></span>
+                        <span>
+                          IVA: <strong className="inv-money" style={{ color: Number(inv.vatAmount) < 0 ? '#991b1b' : undefined }}>{inv.taxTreatment === TAX_TREATMENTS.EXEMPT ? 'Exento' : `${inv.vatRate} % (${formatCurrencyES(inv.vatAmount)})`}</strong>
+                        </span>
+                        <span>Total: <strong className="inv-money" style={{ color: Number(inv.totalAmount) < 0 ? '#991b1b' : houseColor }}>{formatCurrencyES(inv.totalAmount)}</strong></span>
+                      </div>
                     </div>
                   </div>
-                  <div className="inv-card-actions">
+                  <div className="inv-card-actions" style={{ display: 'flex', gap: '0.45rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                    {inv.pdfAvailable ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenInvoicePdf(inv, { download: false })}
+                          disabled={pdfActionDocId === inv.id}
+                          data-testid={`open-pdf-${inv.simNumber}`}
+                          style={{
+                            padding: '0.5rem 0.85rem',
+                            borderRadius: 'var(--radius-sm)',
+                            border: 'none',
+                            backgroundColor: houseColor,
+                            color: 'white',
+                            fontWeight: 600,
+                            fontSize: '0.81rem',
+                            cursor: pdfActionDocId === inv.id ? 'not-allowed' : 'pointer',
+                            opacity: pdfActionDocId === inv.id ? 0.65 : 1,
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '0.35rem'
+                          }}
+                        >
+                          <FileText size={14} /> Ver PDF
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenInvoicePdf(inv, { download: true })}
+                          disabled={pdfActionDocId === inv.id}
+                          data-testid={`download-pdf-${inv.simNumber}`}
+                          style={{
+                            padding: '0.5rem 0.85rem',
+                            borderRadius: 'var(--radius-sm)',
+                            border: `1px solid ${houseColor}`,
+                            backgroundColor: 'white',
+                            color: houseColor,
+                            fontWeight: 600,
+                            fontSize: '0.81rem',
+                            cursor: pdfActionDocId === inv.id ? 'not-allowed' : 'pointer',
+                            opacity: pdfActionDocId === inv.id ? 0.65 : 1,
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '0.35rem'
+                          }}
+                        >
+                          <Download size={14} /> Descargar PDF
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => handleRetryInvoicePdf(inv)}
+                        disabled={pdfActionDocId === inv.id}
+                        data-testid={`retry-pdf-${inv.simNumber}`}
+                        style={{
+                          padding: '0.5rem 0.85rem',
+                          borderRadius: 'var(--radius-sm)',
+                          border: '1px solid #d97706',
+                          backgroundColor: '#fffbeb',
+                          color: '#92400e',
+                          fontWeight: 700,
+                          fontSize: '0.81rem',
+                          cursor: pdfActionDocId === inv.id ? 'not-allowed' : 'pointer',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '0.35rem'
+                        }}
+                      >
+                        <RefreshCw size={14} /> {pdfActionDocId === inv.id ? 'Generando PDF...' : 'Reintentar PDF'}
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => openReadOnlyPreview(inv)}
                       data-testid={`view-issued-${inv.simNumber}`}
                       style={{
-                        padding: '0.52rem 0.9rem',
+                        padding: '0.5rem 0.85rem',
                         borderRadius: 'var(--radius-sm)',
-                        border: `1px solid ${houseColor}`,
+                        border: '1px solid var(--color-border)',
                         backgroundColor: 'white',
-                        color: houseColor,
+                        color: 'var(--color-text)',
                         fontWeight: 600,
-                        fontSize: '0.82rem',
+                        fontSize: '0.81rem',
                         cursor: 'pointer',
                         display: 'inline-flex',
                         alignItems: 'center',
                         gap: '0.35rem'
                       }}
                     >
-                      <Eye size={15} /> Ver simulación
+                      <Eye size={14} /> Vista previa
                     </button>
+                    {!isRect && (
+                      <button
+                        type="button"
+                        onClick={() => openModalForRectification(inv)}
+                        data-testid={`rectify-issued-${inv.simNumber}`}
+                        style={{
+                          padding: '0.5rem 0.85rem',
+                          borderRadius: 'var(--radius-sm)',
+                          border: '1px solid #fca5a5',
+                          backgroundColor: '#fef2f2',
+                          color: '#991b1b',
+                          fontWeight: 700,
+                          fontSize: '0.81rem',
+                          cursor: 'pointer',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '0.35rem'
+                        }}
+                      >
+                        <RotateCcw size={14} /> Rectificar factura
+                      </button>
+                    )}
                   </div>
                 </div>
               );
@@ -977,94 +1900,225 @@ const Invoicing = () => {
         </div>
       )}
 
-      {/* 4. RESUMEN FISCAL AMPLIADO (F1-MEJ-007) */}
+      {/* 4. RESUMEN FISCAL Y TRIMESTRAL (F4.4) */}
       {activeTab === 'summary' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }} data-testid="fiscal-summary-panel">
-          <div style={{ ...cardStyle, display: 'flex', flexWrap: 'wrap', gap: '0.75rem', alignItems: 'end' }}>
-            <div style={{ minWidth: '125px' }}>
-              <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: '0.22rem' }}>
-                Ejercicio
-              </label>
-              <select value={summaryYear} onChange={(e) => setSummaryYear(e.target.value)} style={filterInputStyle} data-testid="summary-year">
-                <option value="2026">2026</option>
-                <option value="all">Todos</option>
-              </select>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }} data-testid="fiscal-summary-panel">
+          {/* Filtros y criterio temporal */}
+          <div style={{ ...cardStyle, display: 'flex', flexDirection: 'column', gap: '0.7rem' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))', gap: '0.65rem', alignItems: 'end' }}>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.73rem', fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: '0.2rem' }}>
+                  Ejercicio
+                </label>
+                <select value={summaryYear} onChange={(e) => setSummaryYear(e.target.value)} style={filterInputStyle} data-testid="summary-year">
+                  {availableIssuedYears.map((y) => (
+                    <option key={y} value={y}>{y}</option>
+                  ))}
+                  <option value="all">Todos</option>
+                </select>
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.73rem', fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: '0.2rem' }}>
+                  Trimestre
+                </label>
+                <select value={summaryQuarter} onChange={(e) => setSummaryQuarter(e.target.value)} style={filterInputStyle} data-testid="summary-quarter">
+                  <option value="all">Año completo</option>
+                  <option value="Q1">1T (Ene - Mar)</option>
+                  <option value="Q2">2T (Abr - Jun)</option>
+                  <option value="Q3">3T (Jul - Sep)</option>
+                  <option value="Q4">4T (Oct - Dic)</option>
+                </select>
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.73rem', fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: '0.2rem' }}>
+                  Alojamiento
+                </label>
+                <select value={summaryHouse} onChange={(e) => setSummaryHouse(e.target.value)} style={filterInputStyle} data-testid="summary-house">
+                  <option value="all">Todos los alojamientos</option>
+                  {HOUSES.map((h) => (
+                    <option key={h.id} value={h.id}>{getHouseName(h.id)}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.73rem', fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: '0.2rem' }}>
+                  Canal de reserva
+                </label>
+                <select value={summaryChannel} onChange={(e) => setSummaryChannel(e.target.value)} style={filterInputStyle} data-testid="summary-channel">
+                  <option value="all">Todos los canales</option>
+                  {CHANNELS.map((c) => (
+                    <option key={c.id} value={c.id}>{c.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.73rem', fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: '0.2rem' }}>
+                  Criterio temporal
+                </label>
+                <select value={summaryDateBasis} onChange={(e) => setSummaryDateBasis(e.target.value)} style={filterInputStyle} data-testid="summary-date-basis">
+                  <option value="issueDate">Fecha de emisión</option>
+                  <option value="operationDate">Fecha de operación</option>
+                </select>
+              </div>
             </div>
-            <div style={{ minWidth: '155px' }}>
-              <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: '0.22rem' }}>
-                Trimestre
-              </label>
-              <select value={summaryQuarter} onChange={(e) => setSummaryQuarter(e.target.value)} style={filterInputStyle} data-testid="summary-quarter">
-                <option value="all">Todo el año</option>
-                <option value="Q1">1T (Ene - Mar)</option>
-                <option value="Q2">2T (Abr - Jun)</option>
-                <option value="Q3">3T (Jul - Sep)</option>
-                <option value="Q4">4T (Oct - Dic)</option>
-              </select>
+
+            <div
+              data-testid="summary-criterion-banner"
+              style={{
+                backgroundColor: '#fffbeb',
+                border: '1px solid #fcd34d',
+                borderRadius: 'var(--radius-sm)',
+                padding: '0.55rem 0.8rem',
+                fontSize: '0.77rem',
+                color: '#92400e',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: '0.5rem'
+              }}
+            >
+              <span>
+                Criterio temporal activo: <strong>{summaryDateBasis === 'operationDate' ? 'Fecha de operación' : 'Fecha de emisión'}</strong> · Excluye borradores, cobros sin facturar y comisiones de plataformas. Documentación de prueba sin validez fiscal (adecuación normativa pendiente de F5).
+              </span>
             </div>
-            <div style={{ minWidth: '175px' }}>
-              <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: 600, color: 'var(--color-text-muted)', marginBottom: '0.22rem' }}>
-                Alojamiento
-              </label>
-              <select value={summaryHouse} onChange={(e) => setSummaryHouse(e.target.value)} style={filterInputStyle} data-testid="summary-house">
-                <option value="all">Todos los alojamientos</option>
-                {HOUSES.map((h) => (
-                  <option key={h.id} value={h.id}>{getHouseName(h.id)}</option>
-                ))}
-              </select>
-            </div>
-            <div style={{ fontSize: '0.76rem', color: 'var(--color-text-muted)', flex: 1, minWidth: '220px' }}>
-              Criterio de imputación en simulación: <strong>fecha de emisión</strong> del documento (criterio fiscal definitivo pendiente de validación). Excluye borradores.
+
+            {/* Acciones de documentación para la gestoría */}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center', justifyContent: 'space-between' }}>
+              <div style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--color-primary)' }}>
+                Documentación para la gestoría (periodo seleccionado)
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem' }}>
+                <button
+                  type="button"
+                  onClick={handleExportSummaryInvoicesCsv}
+                  disabled={fiscalSummary.documentsCount === 0}
+                  data-testid="summary-export-invoices-csv-btn"
+                  style={{
+                    padding: '0.46rem 0.8rem',
+                    borderRadius: 'var(--radius-sm)',
+                    border: '1px solid var(--color-primary)',
+                    backgroundColor: 'white',
+                    color: 'var(--color-primary)',
+                    fontWeight: 700,
+                    fontSize: '0.79rem',
+                    cursor: fiscalSummary.documentsCount === 0 ? 'not-allowed' : 'pointer',
+                    opacity: fiscalSummary.documentsCount === 0 ? 0.55 : 1,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '0.35rem'
+                  }}
+                >
+                  <FileSpreadsheet size={14} /> CSV Facturas
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportSummaryBreakdownCsv}
+                  data-testid="summary-export-breakdown-csv-btn"
+                  style={{
+                    padding: '0.46rem 0.8rem',
+                    borderRadius: 'var(--radius-sm)',
+                    border: '1px solid var(--color-primary)',
+                    backgroundColor: 'white',
+                    color: 'var(--color-primary)',
+                    fontWeight: 700,
+                    fontSize: '0.79rem',
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '0.35rem'
+                  }}
+                >
+                  <FileSpreadsheet size={14} /> CSV Resumen fiscal
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadSummaryZip}
+                  disabled={isDownloadingSummaryZip || fiscalSummary.documentsCount === 0}
+                  data-testid="summary-download-zip-btn"
+                  style={{
+                    padding: '0.46rem 0.85rem',
+                    borderRadius: 'var(--radius-sm)',
+                    border: 'none',
+                    backgroundColor: fiscalSummary.documentsCount > 0 ? 'var(--color-primary)' : '#cbd5e1',
+                    color: 'white',
+                    fontWeight: 700,
+                    fontSize: '0.79rem',
+                    cursor: isDownloadingSummaryZip || fiscalSummary.documentsCount === 0 ? 'not-allowed' : 'pointer',
+                    opacity: isDownloadingSummaryZip ? 0.7 : 1,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '0.35rem'
+                  }}
+                >
+                  <FileArchive size={14} />
+                  {isDownloadingSummaryZip ? 'Preparando ZIP...' : `ZIP Gestoría (${fiscalSummary.documentsCount} PDFs + 2 CSVs)`}
+                </button>
+              </div>
             </div>
           </div>
 
-          <div className="inv-summary-kpis">
+          {/* 7 Indicadores económicos del periodo */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '0.65rem' }}>
             <div style={cardStyle}>
-              <div style={{ fontSize: '0.71rem', fontWeight: 700, color: 'var(--color-text-muted)', textTransform: 'uppercase' }}>Total facturado</div>
-              <div data-testid="summary-total" className="inv-money" style={{ fontSize: '1.3rem', fontWeight: 800, color: 'var(--color-primary)', marginTop: '0.2rem' }}>
-                {formatCurrencyES(fiscalSummary.totalAmount)}
+              <div style={{ fontSize: '0.69rem', fontWeight: 700, color: 'var(--color-text-muted)', textTransform: 'uppercase' }}>Facturas emitidas</div>
+              <div data-testid="summary-count" style={{ fontSize: '1.25rem', fontWeight: 800, color: 'var(--color-primary)', marginTop: '0.18rem', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                <Receipt size={16} /> {fiscalSummary.documentsCount}
               </div>
             </div>
             <div style={cardStyle}>
-              <div style={{ fontSize: '0.71rem', fontWeight: 700, color: 'var(--color-text-muted)', textTransform: 'uppercase' }}>Base gravada</div>
-              <div data-testid="summary-taxable-base" className="inv-money" style={{ fontSize: '1.3rem', fontWeight: 800, color: 'var(--color-text)', marginTop: '0.2rem' }}>
+              <div style={{ fontSize: '0.69rem', fontWeight: 700, color: 'var(--color-text-muted)', textTransform: 'uppercase' }}>Base gravada</div>
+              <div data-testid="summary-taxable-base" className="inv-money" style={{ fontSize: '1.22rem', fontWeight: 800, color: 'var(--color-text)', marginTop: '0.18rem' }}>
                 {formatCurrencyES(fiscalSummary.taxableBase)}
               </div>
             </div>
             <div style={cardStyle}>
-              <div style={{ fontSize: '0.71rem', fontWeight: 700, color: 'var(--color-text-muted)', textTransform: 'uppercase' }}>IVA repercutido</div>
-              <div data-testid="summary-vat" className="inv-money" style={{ fontSize: '1.3rem', fontWeight: 800, color: '#b45309', marginTop: '0.2rem' }}>
-                {formatCurrencyES(fiscalSummary.vatAmount)}
-              </div>
-            </div>
-            <div style={cardStyle}>
-              <div style={{ fontSize: '0.71rem', fontWeight: 700, color: 'var(--color-text-muted)', textTransform: 'uppercase' }}>Operaciones exentas</div>
-              <div data-testid="summary-exempt" className="inv-money" style={{ fontSize: '1.3rem', fontWeight: 800, color: 'var(--color-secondary)', marginTop: '0.2rem' }}>
+              <div style={{ fontSize: '0.69rem', fontWeight: 700, color: 'var(--color-text-muted)', textTransform: 'uppercase' }}>Base exenta</div>
+              <div data-testid="summary-exempt" className="inv-money" style={{ fontSize: '1.22rem', fontWeight: 800, color: 'var(--color-secondary)', marginTop: '0.18rem' }}>
                 {formatCurrencyES(fiscalSummary.exemptAmount)}
               </div>
             </div>
             <div style={cardStyle}>
-              <div style={{ fontSize: '0.71rem', fontWeight: 700, color: 'var(--color-text-muted)', textTransform: 'uppercase' }}>Nº documentos</div>
-              <div data-testid="summary-count" style={{ fontSize: '1.3rem', fontWeight: 800, color: 'var(--color-primary)', marginTop: '0.2rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                <Receipt size={17} /> {fiscalSummary.documentsCount}
+              <div style={{ fontSize: '0.69rem', fontWeight: 700, color: 'var(--color-text-muted)', textTransform: 'uppercase' }}>IVA repercutido</div>
+              <div data-testid="summary-vat" className="inv-money" style={{ fontSize: '1.22rem', fontWeight: 800, color: '#b45309', marginTop: '0.18rem' }}>
+                {formatCurrencyES(fiscalSummary.vatAmount)}
+              </div>
+            </div>
+            <div style={cardStyle}>
+              <div style={{ fontSize: '0.69rem', fontWeight: 700, color: 'var(--color-text-muted)', textTransform: 'uppercase' }}>Facturas positivas</div>
+              <div data-testid="summary-positive" className="inv-money" style={{ fontSize: '1.22rem', fontWeight: 800, color: '#166534', marginTop: '0.18rem' }}>
+                {formatCurrencyES(fiscalSummary.positiveTotal)}
+              </div>
+            </div>
+            <div style={cardStyle}>
+              <div style={{ fontSize: '0.69rem', fontWeight: 700, color: 'var(--color-text-muted)', textTransform: 'uppercase' }}>Rectificaciones</div>
+              <div data-testid="summary-rectifications" className="inv-money" style={{ fontSize: '1.22rem', fontWeight: 800, color: fiscalSummary.rectificationsTotal < 0 ? '#991b1b' : 'var(--color-text)', marginTop: '0.18rem' }}>
+                {formatCurrencyES(fiscalSummary.rectificationsTotal)}
+              </div>
+            </div>
+            <div style={{ ...cardStyle, borderLeft: '4px solid var(--color-primary)' }}>
+              <div style={{ fontSize: '0.69rem', fontWeight: 700, color: 'var(--color-text-muted)', textTransform: 'uppercase' }}>Total neto facturado</div>
+              <div data-testid="summary-total" className="inv-money" style={{ fontSize: '1.25rem', fontWeight: 800, color: 'var(--color-primary)', marginTop: '0.18rem' }}>
+                {formatCurrencyES(fiscalSummary.totalAmount)}
               </div>
             </div>
           </div>
 
-          {/* Desglose por alojamiento y por tratamiento fiscal */}
+          {/* Desgloses: Alojamiento, Tipo de IVA, Naturaleza, Canal y Mes */}
           <div className="inv-breakdown-grid">
             <div style={cardStyle}>
-              <h3 style={{ margin: '0 0 0.75rem 0', fontSize: '0.9rem', fontWeight: 700, color: 'var(--color-primary)' }}>
+              <h3 style={{ margin: '0 0 0.65rem 0', fontSize: '0.88rem', fontWeight: 700, color: 'var(--color-primary)' }}>
                 Desglose por alojamiento
               </h3>
               <div style={{ overflowX: 'auto' }}>
-                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.81rem' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem' }}>
                   <thead>
                     <tr style={{ borderBottom: '1px solid var(--color-border)', color: 'var(--color-text-muted)' }}>
-                      <th style={{ textAlign: 'left', padding: '0.45rem 0.4rem' }}>Alojamiento</th>
-                      <th style={{ textAlign: 'right', padding: '0.45rem 0.4rem' }}>Docs.</th>
-                      <th style={{ textAlign: 'right', padding: '0.45rem 0.4rem' }}>IVA</th>
-                      <th style={{ textAlign: 'right', padding: '0.45rem 0.4rem' }}>Total</th>
+                      <th style={{ textAlign: 'left', padding: '0.4rem' }}>Alojamiento</th>
+                      <th style={{ textAlign: 'right', padding: '0.4rem' }}>Docs.</th>
+                      <th style={{ textAlign: 'right', padding: '0.4rem' }}>Base</th>
+                      <th style={{ textAlign: 'right', padding: '0.4rem' }}>IVA</th>
+                      <th style={{ textAlign: 'right', padding: '0.4rem' }}>Total</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1073,16 +2127,11 @@ const Invoicing = () => {
                       const hColor = getHouseColor(hKey);
                       return (
                         <tr key={hKey} style={{ borderBottom: '1px solid var(--color-border-light)' }}>
-                          <td style={{ padding: '0.55rem 0.4rem', fontWeight: 700, color: hColor }}>
-                            {getHouseName(hKey)}
-                          </td>
-                          <td style={{ textAlign: 'right', padding: '0.55rem 0.4rem' }}>{row.documentsCount}</td>
-                          <td style={{ textAlign: 'right', padding: '0.55rem 0.4rem' }}>
-                            <span className="inv-money">{formatCurrencyES(row.vatAmount)}</span>
-                          </td>
-                          <td style={{ textAlign: 'right', padding: '0.55rem 0.4rem', fontWeight: 700 }}>
-                            <span className="inv-money">{formatCurrencyES(row.totalAmount)}</span>
-                          </td>
+                          <td style={{ padding: '0.5rem 0.4rem', fontWeight: 700, color: hColor }}>{getHouseName(hKey)}</td>
+                          <td style={{ textAlign: 'right', padding: '0.5rem 0.4rem' }}>{row.documentsCount}</td>
+                          <td style={{ textAlign: 'right', padding: '0.5rem 0.4rem' }}><span className="inv-money">{formatCurrencyES(row.taxableBase + row.exemptAmount)}</span></td>
+                          <td style={{ textAlign: 'right', padding: '0.5rem 0.4rem' }}><span className="inv-money">{formatCurrencyES(row.vatAmount)}</span></td>
+                          <td style={{ textAlign: 'right', padding: '0.5rem 0.4rem', fontWeight: 700 }}><span className="inv-money">{formatCurrencyES(row.totalAmount)}</span></td>
                         </tr>
                       );
                     })}
@@ -1092,17 +2141,17 @@ const Invoicing = () => {
             </div>
 
             <div style={cardStyle}>
-              <h3 style={{ margin: '0 0 0.75rem 0', fontSize: '0.9rem', fontWeight: 700, color: 'var(--color-primary)' }}>
-                Desglose por tratamiento fiscal
+              <h3 style={{ margin: '0 0 0.65rem 0', fontSize: '0.88rem', fontWeight: 700, color: 'var(--color-primary)' }}>
+                Desglose por tipo de IVA
               </h3>
               <div style={{ overflowX: 'auto' }}>
-                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.81rem' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem' }}>
                   <thead>
                     <tr style={{ borderBottom: '1px solid var(--color-border)', color: 'var(--color-text-muted)' }}>
-                      <th style={{ textAlign: 'left', padding: '0.45rem 0.4rem' }}>Tratamiento</th>
-                      <th style={{ textAlign: 'right', padding: '0.45rem 0.4rem' }}>Base</th>
-                      <th style={{ textAlign: 'right', padding: '0.45rem 0.4rem' }}>IVA</th>
-                      <th style={{ textAlign: 'right', padding: '0.45rem 0.4rem' }}>Total</th>
+                      <th style={{ textAlign: 'left', padding: '0.4rem' }}>Tratamiento</th>
+                      <th style={{ textAlign: 'right', padding: '0.4rem' }}>Base</th>
+                      <th style={{ textAlign: 'right', padding: '0.4rem' }}>IVA</th>
+                      <th style={{ textAlign: 'right', padding: '0.4rem' }}>Total</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1110,18 +2159,10 @@ const Invoicing = () => {
                       const row = fiscalSummary.byTaxTreatment[tKey];
                       return (
                         <tr key={tKey} style={{ borderBottom: '1px solid var(--color-border-light)' }}>
-                          <td style={{ padding: '0.55rem 0.4rem', fontWeight: 600 }}>
-                            {row.label} ({row.documentsCount})
-                          </td>
-                          <td style={{ textAlign: 'right', padding: '0.55rem 0.4rem' }}>
-                            <span className="inv-money">{formatCurrencyES(row.baseAmount)}</span>
-                          </td>
-                          <td style={{ textAlign: 'right', padding: '0.55rem 0.4rem' }}>
-                            <span className="inv-money">{tKey === 'exempt' ? 'Exento' : formatCurrencyES(row.vatAmount)}</span>
-                          </td>
-                          <td style={{ textAlign: 'right', padding: '0.55rem 0.4rem', fontWeight: 700 }}>
-                            <span className="inv-money">{formatCurrencyES(row.totalAmount)}</span>
-                          </td>
+                          <td style={{ padding: '0.5rem 0.4rem', fontWeight: 600 }}>{row.label} ({row.documentsCount})</td>
+                          <td style={{ textAlign: 'right', padding: '0.5rem 0.4rem' }}><span className="inv-money">{formatCurrencyES(row.baseAmount)}</span></td>
+                          <td style={{ textAlign: 'right', padding: '0.5rem 0.4rem' }}><span className="inv-money">{tKey === 'exempt' ? 'Exento' : formatCurrencyES(row.vatAmount)}</span></td>
+                          <td style={{ textAlign: 'right', padding: '0.5rem 0.4rem', fontWeight: 700 }}><span className="inv-money">{formatCurrencyES(row.totalAmount)}</span></td>
                         </tr>
                       );
                     })}
@@ -1129,15 +2170,122 @@ const Invoicing = () => {
                 </table>
               </div>
             </div>
+
+            <div style={cardStyle}>
+              <h3 style={{ margin: '0 0 0.65rem 0', fontSize: '0.88rem', fontWeight: 700, color: 'var(--color-primary)' }}>
+                Desglose por naturaleza
+              </h3>
+              <div style={{ overflowX: 'auto' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem' }}>
+                  <thead>
+                    <tr style={{ borderBottom: '1px solid var(--color-border)', color: 'var(--color-text-muted)' }}>
+                      <th style={{ textAlign: 'left', padding: '0.4rem' }}>Tipo</th>
+                      <th style={{ textAlign: 'right', padding: '0.4rem' }}>Docs.</th>
+                      <th style={{ textAlign: 'right', padding: '0.4rem' }}>Base</th>
+                      <th style={{ textAlign: 'right', padding: '0.4rem' }}>IVA</th>
+                      <th style={{ textAlign: 'right', padding: '0.4rem' }}>Total</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {['full', 'advance', 'final', 'rectifying'].map((kKey) => {
+                      const row = fiscalSummary.byKind[kKey];
+                      return (
+                        <tr key={kKey} style={{ borderBottom: '1px solid var(--color-border-light)' }}>
+                          <td style={{ padding: '0.5rem 0.4rem', fontWeight: 600, color: kKey === 'rectifying' ? '#991b1b' : undefined }}>{row.label}</td>
+                          <td style={{ textAlign: 'right', padding: '0.5rem 0.4rem' }}>{row.documentsCount}</td>
+                          <td style={{ textAlign: 'right', padding: '0.5rem 0.4rem' }}><span className="inv-money">{formatCurrencyES(row.baseAmount)}</span></td>
+                          <td style={{ textAlign: 'right', padding: '0.5rem 0.4rem' }}><span className="inv-money">{formatCurrencyES(row.vatAmount)}</span></td>
+                          <td style={{ textAlign: 'right', padding: '0.5rem 0.4rem', fontWeight: 700 }}><span className="inv-money">{formatCurrencyES(row.totalAmount)}</span></td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div style={cardStyle}>
+              <h3 style={{ margin: '0 0 0.65rem 0', fontSize: '0.88rem', fontWeight: 700, color: 'var(--color-primary)' }}>
+                Desglose por canal de reserva
+              </h3>
+              <div style={{ overflowX: 'auto' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem' }}>
+                  <thead>
+                    <tr style={{ borderBottom: '1px solid var(--color-border)', color: 'var(--color-text-muted)' }}>
+                      <th style={{ textAlign: 'left', padding: '0.4rem' }}>Canal</th>
+                      <th style={{ textAlign: 'right', padding: '0.4rem' }}>Docs.</th>
+                      <th style={{ textAlign: 'right', padding: '0.4rem' }}>Base</th>
+                      <th style={{ textAlign: 'right', padding: '0.4rem' }}>IVA</th>
+                      <th style={{ textAlign: 'right', padding: '0.4rem' }}>Total</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {Object.entries(fiscalSummary.byChannel || {}).map(([cKey, row]) => (
+                      <tr key={cKey} style={{ borderBottom: '1px solid var(--color-border-light)' }}>
+                        <td style={{ padding: '0.5rem 0.4rem', fontWeight: 600 }}>{getChannelName(cKey)}</td>
+                        <td style={{ textAlign: 'right', padding: '0.5rem 0.4rem' }}>{row.documentsCount}</td>
+                        <td style={{ textAlign: 'right', padding: '0.5rem 0.4rem' }}><span className="inv-money">{formatCurrencyES(row.baseAmount)}</span></td>
+                        <td style={{ textAlign: 'right', padding: '0.5rem 0.4rem' }}><span className="inv-money">{formatCurrencyES(row.vatAmount)}</span></td>
+                        <td style={{ textAlign: 'right', padding: '0.5rem 0.4rem', fontWeight: 700 }}><span className="inv-money">{formatCurrencyES(row.totalAmount)}</span></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          {/* Desglose mensual */}
+          <div style={cardStyle}>
+            <h3 style={{ margin: '0 0 0.65rem 0', fontSize: '0.88rem', fontWeight: 700, color: 'var(--color-primary)' }}>
+              Desglose por mes ({summaryDateBasis === 'operationDate' ? 'según fecha de operación' : 'según fecha de emisión'})
+            </h3>
+            {fiscalSummary.byMonth.length === 0 ? (
+              <div style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)', textAlign: 'center', padding: '1rem' }}>
+                No hay facturas emitidas en el periodo y filtros seleccionados.
+              </div>
+            ) : (
+              <div style={{ overflowX: 'auto' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem' }}>
+                  <thead>
+                    <tr style={{ borderBottom: '1px solid var(--color-border)', color: 'var(--color-text-muted)' }}>
+                      <th style={{ textAlign: 'left', padding: '0.4rem' }}>Mes</th>
+                      <th style={{ textAlign: 'right', padding: '0.4rem' }}>Docs.</th>
+                      <th style={{ textAlign: 'right', padding: '0.4rem' }}>Base</th>
+                      <th style={{ textAlign: 'right', padding: '0.4rem' }}>IVA</th>
+                      <th style={{ textAlign: 'right', padding: '0.4rem' }}>Total neto</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {fiscalSummary.byMonth.map((m) => (
+                      <tr key={m.monthKey} style={{ borderBottom: '1px solid var(--color-border-light)' }}>
+                        <td style={{ padding: '0.5rem 0.4rem', fontWeight: 700, fontFamily: 'monospace' }}>{m.monthKey}</td>
+                        <td style={{ textAlign: 'right', padding: '0.5rem 0.4rem' }}>{m.documentsCount}</td>
+                        <td style={{ textAlign: 'right', padding: '0.5rem 0.4rem' }}><span className="inv-money">{formatCurrencyES(m.baseAmount)}</span></td>
+                        <td style={{ textAlign: 'right', padding: '0.5rem 0.4rem' }}><span className="inv-money">{formatCurrencyES(m.vatAmount)}</span></td>
+                        <td style={{ textAlign: 'right', padding: '0.5rem 0.4rem', fontWeight: 700 }}><span className="inv-money">{formatCurrencyES(m.totalAmount)}</span></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </div>
       )}
 
       {modalState.isOpen && (
         <InvoicePrepModal
+          key={
+            modalState.draft?.id ||
+            (modalState.rectifyingInvoice ? `rect-${modalState.rectifyingInvoice.id}` : null) ||
+            (modalState.booking ? `bk-${modalState.booking.id}` : 'modal')
+          }
           isOpen={modalState.isOpen}
           booking={modalState.booking}
           initialDraft={modalState.draft}
+          rectifyingInvoice={modalState.rectifyingInvoice}
+          rectifiableSummary={modalState.rectifiableSummary}
           readOnlyPreview={modalState.readOnlyPreview}
           invoicedAdvanceFromHistory={modalAdvanceFromHistory}
           fiscalConfig={fiscalConfig}
@@ -1147,13 +2295,35 @@ const Invoicing = () => {
         />
       )}
 
+      {paymentModalBookingId && (
+        <PaymentRecordModal
+          isOpen={Boolean(paymentModalBookingId)}
+          booking={bookingsWithState.find((b) => b.id === paymentModalBookingId) || null}
+          houseName={getHouseName(
+            bookingsWithState.find((b) => b.id === paymentModalBookingId)?.houseId
+          )}
+          onClose={() => setPaymentModalBookingId(null)}
+          onPaymentsChanged={loadBookings}
+        />
+      )}
+
       {isConfigOpen && (
         <FiscalConfigModal
           isOpen={isConfigOpen}
           config={fiscalConfig}
-          onSave={(nextCfg) => {
-            setFiscalConfig(nextCfg);
-            showTemporaryFeedback('Configuración fiscal de simulación actualizada en memoria.', 3500);
+          onSave={async (nextCfg) => {
+            const saved = await saveFiscalConfig(nextCfg);
+            setFiscalConfig((prev) => ({
+              ...prev,
+              ...saved,
+              defaults: {
+                ...prev.defaults,
+                ...(nextCfg.defaults || {}),
+                ...(saved.defaults || {})
+              }
+            }));
+            setConfigError('');
+            showTemporaryFeedback('Configuración fiscal guardada correctamente en STAGING.', 4000);
           }}
           onClose={() => setIsConfigOpen(false)}
         />

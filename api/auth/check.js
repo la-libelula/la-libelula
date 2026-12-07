@@ -7,6 +7,7 @@ import {
   CODE_REGEX
 } from '../../lib/server/keyboxCrypto.js';
 import { createStayInViajeros } from '../../lib/server/viajerosAdmin.js';
+import { handleInvoicingAction } from '../../lib/server/invoicing/dispatcher.js';
 
 const VALID_HOUSES = new Set(['gredos', 'valles']);
 const ALLOWED_PATCH_FIELDS = new Set(['house_id', 'code']);
@@ -40,6 +41,17 @@ export default async function handler(req, res, testDeps = {}) {
   const isKeyboxAction = req.query?.action === 'keybox' || (req.url && req.url.includes('action=keybox'));
   const isSendToViajerosAction =
     req.query?.action === 'send-to-viajeros' || (req.url && req.url.includes('action=send-to-viajeros'));
+  const isInvoicingAction =
+    (typeof req.query?.action === 'string' && req.query.action.startsWith('invoicing-')) ||
+    (req.url && req.url.includes('action=invoicing-'));
+
+  // ---------------------------------------------------------------------------
+  // CASO 4: DISPATCHER DE FACTURACIÓN (action=invoicing-*)
+  // ---------------------------------------------------------------------------
+  if (isInvoicingAction) {
+    const runInvoicing = testDeps?.handleInvoicingAction || handleInvoicingAction;
+    return runInvoicing(req, res, { checkAuth, getSupabase });
+  }
 
   // ---------------------------------------------------------------------------
   // CASO 3: ENVÍO AUTORIZADO DE ESTANCIA A CHECK-IN RURAL (action=send-to-viajeros)

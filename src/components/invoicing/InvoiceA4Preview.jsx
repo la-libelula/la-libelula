@@ -8,6 +8,9 @@ import {
 
 function getDocumentHeading(invoiceKind, invoiceFormat) {
   const isSimplified = invoiceFormat === INVOICE_FORMATS.SIMPLIFIED;
+  if (invoiceKind === INVOICE_KINDS.RECTIFYING) {
+    return isSimplified ? 'FACTURA RECTIFICATIVA (SIMPLIFICADA)' : 'FACTURA RECTIFICATIVA';
+  }
   if (invoiceKind === INVOICE_KINDS.ADVANCE) {
     return isSimplified ? 'FACTURA DE ANTICIPO (SIMPLIFICADA)' : 'FACTURA DE ANTICIPO';
   }
@@ -36,8 +39,17 @@ const InvoiceA4Preview = ({
   issuer,
   customer,
   accommodation,
-  calc
+  calc,
+  isIssued = false,
+  rectifiedDocumentNumber = '',
+  rectifiedDocumentDate = '',
+  rectificationMode = '',
+  rectificationReason = '',
+  substitutionTarget = null,
+  fullStayTotal = null,
+  priorAdvances = []
 }) => {
+  const isRectifying = invoiceKind === INVOICE_KINDS.RECTIFYING;
   const primary = accommodation?.primaryColor || '#1a3c28';
   const softBg = accommodation?.softBg || '#f8fafc';
   const commercialName = accommodation?.commercialName || 'Alojamiento Rural La Libélula';
@@ -75,7 +87,13 @@ const InvoiceA4Preview = ({
           marginBottom: '1.35rem'
         }}
       >
-        BORRADOR DE SIMULACIÓN — SIN VALIDEZ FISCAL
+        {isIssued
+          ? isRectifying
+            ? 'FACTURA RECTIFICATIVA DE PRUEBA — SIN VALIDEZ FISCAL'
+            : 'FACTURA DE PRUEBA — SIN VALIDEZ FISCAL'
+          : isRectifying
+            ? 'BORRADOR DE FACTURA RECTIFICATIVA — SIN VALIDEZ FISCAL'
+            : 'BORRADOR DE SIMULACIÓN — SIN VALIDEZ FISCAL'}
       </div>
 
       {/* Encabezado en 2 zonas (F1-MEJ-010 + F1-MEJ-011) */}
@@ -215,6 +233,40 @@ const InvoiceA4Preview = ({
         </div>
       </div>
 
+      {/* Bloque de referencia a factura rectificada (F4.2) */}
+      {isRectifying && (
+        <div
+          data-testid="a4-rectifying-box"
+          style={{
+            backgroundColor: '#fef2f2',
+            border: '1px solid #fca5a5',
+            borderRadius: 'var(--radius-sm)',
+            padding: '0.75rem 0.95rem',
+            marginBottom: '1.1rem',
+            fontSize: '0.8rem',
+            lineHeight: 1.5
+          }}
+        >
+          <div style={{ fontWeight: 800, color: '#991b1b' }}>
+            Factura original rectificada: <span style={{ fontFamily: 'monospace' }}>{rectifiedDocumentNumber || '—'}</span>{' '}
+            (emitida el {formatDateES(rectifiedDocumentDate)}) · Modalidad:{' '}
+            {rectificationMode === 'substitution' ? 'Por sustitución' : 'Por diferencias'}
+          </div>
+          {rectificationReason && (
+            <div style={{ color: 'var(--color-text)', marginTop: '0.2rem' }}>
+              <strong>Motivo de rectificación:</strong> {rectificationReason}
+            </div>
+          )}
+          {rectificationMode === 'substitution' && substitutionTarget && (
+            <div style={{ color: 'var(--color-text)', marginTop: '0.2rem', fontSize: '0.78rem' }}>
+              Nuevo importe sustituido: <strong className="inv-money">{formatCurrencyES(substitutionTarget.totalAmount)}</strong>{' '}
+              (base {formatCurrencyES(substitutionTarget.taxBase)} + IVA {formatCurrencyES(substitutionTarget.vatAmount)}) · Diferencia neta aplicada:{' '}
+              <strong className="inv-money">{formatCurrencyES(calc.totalAmount)}</strong>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Tabla de conceptos con contraste alto y columnas alineadas (F1-MEJ-012) */}
       <div style={{ overflowX: 'auto', marginBottom: '1.25rem', borderRadius: '6px', border: `1px solid ${primary}26` }}>
         <table className="inv-a4-table">
@@ -239,9 +291,26 @@ const InvoiceA4Preview = ({
               <td style={{ padding: '0.95rem 0.8rem', lineHeight: 1.5, color: 'var(--color-text)' }}>
                 <div style={{ fontWeight: 600 }}>{concept}</div>
                 {invoiceKind === INVOICE_KINDS.FINAL && calc.previouslyInvoicedAdvance > 0 && (
-                  <div style={{ fontSize: '0.78rem', color: 'var(--color-text-muted)', marginTop: '0.32rem' }}>
-                    Descontado anticipo facturado anteriormente:{' '}
-                    <strong className="inv-money">{formatCurrencyES(calc.previouslyInvoicedAdvance)}</strong>
+                  <div style={{ fontSize: '0.78rem', color: 'var(--color-text-muted)', marginTop: '0.35rem', lineHeight: 1.5 }}>
+                    {fullStayTotal ? (
+                      <div>
+                        Importe total de la estancia: <strong className="inv-money">{formatCurrencyES(fullStayTotal)}</strong>
+                      </div>
+                    ) : null}
+                    {Array.isArray(priorAdvances) && priorAdvances.length > 0 ? (
+                      priorAdvances.map((adv) => (
+                        <div key={adv.id || adv.simNumber}>
+                          Anticipo facturado <strong>{adv.simNumber}</strong> ({formatDateES(adv.issueDate)}):{' '}
+                          <strong className="inv-money">-{formatCurrencyES(adv.netTotal)}</strong>
+                          {adv.hasRectifications ? ' (neto tras rectificación)' : ''}
+                        </div>
+                      ))
+                    ) : (
+                      <div>
+                        Descontado anticipo facturado anteriormente:{' '}
+                        <strong className="inv-money">{formatCurrencyES(calc.previouslyInvoicedAdvance)}</strong>
+                      </div>
+                    )}
                   </div>
                 )}
                 {calc.isExempt && exemptionReason && (
