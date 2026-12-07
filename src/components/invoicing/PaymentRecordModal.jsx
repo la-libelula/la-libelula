@@ -446,6 +446,23 @@ const PaymentRecordModal = ({ isOpen, booking, houseName, onClose, onPaymentsCha
                             {p.notes}
                           </div>
                         )}
+                        {p.invoicedDocumentNumber && (
+                          <div
+                            style={{
+                              fontSize: '0.73rem',
+                              color: '#92400e',
+                              backgroundColor: '#fffbeb',
+                              border: '1px solid #fde68a',
+                              borderRadius: '6px',
+                              padding: '0.32rem 0.55rem',
+                              marginTop: '0.3rem',
+                              lineHeight: 1.35
+                            }}
+                            data-testid={`payment-invoiced-notice-${p.id}`}
+                          >
+                            Este cobro ya está vinculado a la factura <strong>{p.invoicedDocumentNumber}</strong> y no puede revertirse directamente sin alterar la coherencia fiscal. Para devolver o ajustar este anticipo, regularízalo emitiendo una <strong>factura rectificativa</strong> desde <em>Emitidas</em>.
+                          </div>
+                        )}
                         <div style={{ fontSize: '0.7rem', color: 'var(--color-text-muted)', marginTop: '0.12rem' }}>
                           Registrado: {formatDateTimeES(p.createdAt)}
                         </div>

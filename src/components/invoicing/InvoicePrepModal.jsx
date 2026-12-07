@@ -248,6 +248,23 @@ const InvoicePrepModal = ({
   const [isSavingDraft, setIsSavingDraft] = useState(false);
   const confirmLockRef = useRef(false);
   const saveLockRef = useRef(false);
+  const idempotencyRef = useRef({ draft: { fp: '', key: '' }, issue: { fp: '', key: '' } });
+
+  const resolveIdempotencyKey = (op, payload) => {
+    const { createdAt: _c, updatedAt: _u, idempotencyKey: _k, ...stable } = payload;
+    const fp = JSON.stringify(stable);
+    const slot = idempotencyRef.current[op];
+    if (slot.fp === fp && slot.key) {
+      return slot.key;
+    }
+    const rnd =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const nextKey = `${op}-${rnd}`;
+    idempotencyRef.current[op] = { fp, key: nextKey };
+    return nextKey;
+  };
 
   const econSummary = useMemo(
     () => getBookingEconomicSummary(booking || initialDraft || {}),
@@ -473,6 +490,7 @@ const InvoicePrepModal = ({
     const nowISO = new Date().toISOString();
     return {
       id: initialDraft?.id || `draft-sim-${Date.now()}`,
+      version: initialDraft?.version ?? null,
       bookingId: initialDraft?.bookingId || origDoc?.bookingId || booking?.id || null,
       sourcePaymentId:
         invoiceKind === INVOICE_KINDS.ADVANCE ? sourcePaymentId || null : null,
@@ -556,7 +574,9 @@ const InvoicePrepModal = ({
     setIsSavingDraft(true);
     setValidationError('');
     try {
-      await onSaveDraft?.(buildPayload());
+      const payload = buildPayload();
+      payload.idempotencyKey = resolveIdempotencyKey('draft', payload);
+      await onSaveDraft?.(payload);
     } catch (err) {
       setValidationError(err?.message || 'No se pudo guardar el borrador en STAGING.');
     } finally {
@@ -582,7 +602,9 @@ const InvoicePrepModal = ({
     setIsConfirming(true);
     setValidationError('');
     try {
-      await onConfirmSimulation?.(buildPayload());
+      const payload = buildPayload();
+      payload.idempotencyKey = resolveIdempotencyKey('issue', payload);
+      await onConfirmSimulation?.(payload);
     } catch (err) {
       setValidationError(err?.message || 'No se pudo confirmar la factura de prueba en STAGING.');
       setShowIssueConfirm(false);
