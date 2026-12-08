@@ -30,7 +30,10 @@ export async function fetchFiscalConfig() {
   if (!res.ok || !payload?.ok) {
     throw new Error(payload?.error || `No se pudo cargar la configuración fiscal (HTTP ${res.status}).`);
   }
-  return payload.config;
+  return {
+    ...(payload.config || {}),
+    _runtime: payload.runtime || null
+  };
 }
 
 export async function saveFiscalConfig(config) {

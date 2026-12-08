@@ -100,8 +100,14 @@ const Invoicing = () => {
   const [summaryDateBasis, setSummaryDateBasis] = useState('issueDate');
   const [isDownloadingSummaryZip, setIsDownloadingSummaryZip] = useState(false);
 
-  // Configuración fiscal persistente en STAGING (con fallback visual inicial)
+  // Configuración fiscal persistente (STAGING o Producción según runtime del servidor)
   const [fiscalConfig, setFiscalConfig] = useState(MOCK_FISCAL_CONFIG_DEFAULT);
+  const [fiscalRuntime, setFiscalRuntime] = useState({
+    environmentMode: 'staging_sim',
+    isProductionFiscal: false,
+    fiscalEmissionEnabled: true,
+    pdfBucket: 'invoicing-pdfs-staging'
+  });
   const [configError, setConfigError] = useState('');
 
   // Reservas reales desde public.bookings de STAGING (sin fallback a mocks)
@@ -191,6 +197,9 @@ const Invoicing = () => {
       try {
         const persisted = await fetchFiscalConfig();
         if (!cancelled && persisted) {
+          if (persisted._runtime) {
+            setFiscalRuntime(persisted._runtime);
+          }
           setFiscalConfig((prev) => ({
             ...prev,
             ...persisted,
@@ -904,25 +913,46 @@ const Invoicing = () => {
         </button>
       </div>
 
-      {/* Aviso obligatorio permanente */}
-      <div
-        data-testid="simulation-banner"
-        style={{
-          backgroundColor: '#fef3c7',
-          border: '1.5px solid #f59e0b',
-          borderRadius: 'var(--radius-md)',
-          padding: '0.72rem 0.95rem',
-          color: '#92400e',
-          fontWeight: 700,
-          fontSize: '0.84rem',
-          display: 'flex',
-          alignItems: 'center',
-          gap: '0.55rem'
-        }}
-      >
-        <AlertTriangle size={18} style={{ flexShrink: 0 }} />
-        <span>ENTORNO DE PRUEBAS (STAGING) — Datos fiscales ficticios. No se emiten ni numeran facturas fiscales reales.</span>
-      </div>
+      {/* Aviso de entorno (STAGING o Producción con emisión bloqueada) */}
+      {!fiscalRuntime.isProductionFiscal ? (
+        <div
+          data-testid="simulation-banner"
+          style={{
+            backgroundColor: '#fef3c7',
+            border: '1.5px solid #f59e0b',
+            borderRadius: 'var(--radius-md)',
+            padding: '0.72rem 0.95rem',
+            color: '#92400e',
+            fontWeight: 700,
+            fontSize: '0.84rem',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.55rem'
+          }}
+        >
+          <AlertTriangle size={18} style={{ flexShrink: 0 }} />
+          <span>ENTORNO DE PRUEBAS (STAGING) — Datos fiscales ficticios. No se emiten ni numeran facturas fiscales reales.</span>
+        </div>
+      ) : !fiscalRuntime.fiscalEmissionEnabled ? (
+        <div
+          data-testid="production-locked-banner"
+          style={{
+            backgroundColor: '#fffbeb',
+            border: '1.5px solid #f59e0b',
+            borderRadius: 'var(--radius-md)',
+            padding: '0.72rem 0.95rem',
+            color: '#92400e',
+            fontWeight: 700,
+            fontSize: '0.84rem',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.55rem'
+          }}
+        >
+          <AlertTriangle size={18} style={{ flexShrink: 0 }} />
+          <span>MODO PRODUCCIÓN (EMISIÓN BLOQUEADA EN SERVIDOR) — Puedes consultar reservas, registrar cobros y preparar borradores, pero no se emitirán facturas reales hasta activar la emisión fiscal.</span>
+        </div>
+      ) : null}
 
       {configError && (
         <div

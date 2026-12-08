@@ -41,6 +41,7 @@ const InvoiceA4Preview = ({
   accommodation,
   calc,
   isIssued = false,
+  isFiscalReal = false,
   rectifiedDocumentNumber = '',
   rectifiedDocumentDate = '',
   rectificationMode = '',
@@ -71,30 +72,32 @@ const InvoiceA4Preview = ({
 
   return (
     <div data-testid="invoice-sim-preview" className="inv-a4-sheet">
-      {/* Marca obligatoria permanente */}
-      <div
-        data-testid="a4-sim-banner"
-        style={{
-          textAlign: 'center',
-          backgroundColor: '#fffbeb',
-          border: '1.5px solid #f59e0b',
-          color: '#92400e',
-          fontWeight: 800,
-          fontSize: '0.78rem',
-          letterSpacing: '0.07em',
-          padding: '0.45rem 0.65rem',
-          borderRadius: '6px',
-          marginBottom: '1.35rem'
-        }}
-      >
-        {isIssued
-          ? isRectifying
-            ? 'FACTURA RECTIFICATIVA DE PRUEBA — SIN VALIDEZ FISCAL'
-            : 'FACTURA DE PRUEBA — SIN VALIDEZ FISCAL'
-          : isRectifying
-            ? 'BORRADOR DE FACTURA RECTIFICATIVA — SIN VALIDEZ FISCAL'
-            : 'BORRADOR DE SIMULACIÓN — SIN VALIDEZ FISCAL'}
-      </div>
+      {/* Marca obligatoria en simulación o borrador (omitida en factura fiscal real emitida) */}
+      {!(isFiscalReal && isIssued) && (
+        <div
+          data-testid="a4-sim-banner"
+          style={{
+            textAlign: 'center',
+            backgroundColor: '#fffbeb',
+            border: '1.5px solid #f59e0b',
+            color: '#92400e',
+            fontWeight: 800,
+            fontSize: '0.78rem',
+            letterSpacing: '0.07em',
+            padding: '0.45rem 0.65rem',
+            borderRadius: '6px',
+            marginBottom: '1.35rem'
+          }}
+        >
+          {isIssued
+            ? isRectifying
+              ? 'FACTURA RECTIFICATIVA DE PRUEBA — SIN VALIDEZ FISCAL'
+              : 'FACTURA DE PRUEBA — SIN VALIDEZ FISCAL'
+            : isRectifying
+              ? 'BORRADOR DE FACTURA RECTIFICATIVA — SIN VALIDEZ FISCAL'
+              : 'BORRADOR DE SIMULACIÓN — SIN VALIDEZ FISCAL'}
+        </div>
+      )}
 
       {/* Encabezado en 2 zonas (F1-MEJ-010 + F1-MEJ-011) */}
       <div
