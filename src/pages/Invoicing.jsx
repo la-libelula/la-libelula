@@ -238,6 +238,8 @@ const Invoicing = () => {
   const getChannelName = (id) => CHANNELS.find((c) => c.id === id)?.name || id;
   const getHouseColor = (id) => HOUSE_COLORS[id]?.primary || 'var(--color-primary)';
 
+  const billingStartDate = fiscalConfig?.defaults?.billingStartDate || '2026-12-01';
+
   // Estado de facturación por reserva derivado exclusivamente de facturas confirmadas (nunca borradores)
   const bookingsWithState = useMemo(() => {
     return allBookings.map((b) => {
@@ -249,18 +251,47 @@ const Invoicing = () => {
         invoicingState.billingStatus === 'partial'
           ? matchingDrafts.find((d) => d.invoiceKind === INVOICE_KINDS.FINAL) || matchingDrafts[0] || null
           : matchingDrafts[0] || null;
+      const checkInStr = String(b.checkIn || '').slice(0, 10);
+      const checkOutStr = String(b.checkOut || '').slice(0, 10);
+      const isHistorical = Boolean(checkInStr && checkInStr < billingStartDate);
+      const crossesBillingStartDate = Boolean(
+        checkInStr && checkOutStr && checkInStr < billingStartDate && checkOutStr > billingStartDate
+      );
+      const hasPreStartAdvance = Boolean(
+        b.hasPreStartAdvance ||
+        (b.payments || []).some(
+          (p) => p.movementType === 'payment' && !p.isReversed && p.paymentDate && p.paymentDate < billingStartDate
+        )
+      );
+      const requiresBoundaryReview = crossesBillingStartDate || (!isHistorical && hasPreStartAdvance);
       return {
         ...b,
         invoicingState,
         existingDraft,
-        hasDraft: Boolean(existingDraft)
+        hasDraft: Boolean(existingDraft),
+        isHistorical,
+        crossesBillingStartDate,
+        hasPreStartAdvance,
+        requiresBoundaryReview
       };
     });
-  }, [allBookings, issuedInvoices, drafts]);
+  }, [allBookings, issuedInvoices, drafts, billingStartDate]);
 
-  // Reservas pendientes o parcialmente facturadas (excluye completamente facturadas)
+  // Reservas pendientes ordinarias (check_in >= fecha de inicio de facturación, excluye facturadas e históricas)
   const activePendingBookings = useMemo(
-    () => bookingsWithState.filter((b) => b.invoicingState.billingStatus !== 'invoiced'),
+    () => bookingsWithState.filter((b) => !b.isHistorical && b.invoicingState.billingStatus !== 'invoiced'),
+    [bookingsWithState]
+  );
+
+  // Reservas históricas anteriores a la fecha de inicio (consulta excepcional, nunca marcadas automáticamente)
+  const historicalBookings = useMemo(
+    () => bookingsWithState.filter((b) => b.isHistorical),
+    [bookingsWithState]
+  );
+
+  // Reservas para revisión individual (estancias que atraviesan la fecha de inicio o con anticipo previo al alta)
+  const boundaryReviewBookings = useMemo(
+    () => bookingsWithState.filter((b) => b.requiresBoundaryReview),
     [bookingsWithState]
   );
 
@@ -311,6 +342,16 @@ const Invoicing = () => {
     });
   }, [activePendingBookings, houseFilter, channelFilter, dateFrom, dateTo, searchQuery, pendingSort]);
 
+  const allFilteredHistorical = useMemo(() => {
+    const list = historicalBookings.filter((b) => matchesCommonFilters(b, 'checkIn'));
+    return [...list].sort((a, b) => (b.checkIn || '').localeCompare(a.checkIn || ''));
+  }, [historicalBookings, houseFilter, channelFilter, dateFrom, dateTo, searchQuery]);
+
+  const allFilteredBoundaryReview = useMemo(() => {
+    const list = boundaryReviewBookings.filter((b) => matchesCommonFilters(b, 'checkIn'));
+    return [...list].sort((a, b) => (a.checkIn || '').localeCompare(b.checkIn || ''));
+  }, [boundaryReviewBookings, houseFilter, channelFilter, dateFrom, dateTo, searchQuery]);
+
   const pendingStatusCounts = useMemo(() => {
     let normal = 0;
     let deferred = 0;
@@ -321,10 +362,19 @@ const Invoicing = () => {
       else if (st === 'non_billable') nonBillable += 1;
       else normal += 1;
     }
-    return { normal, deferred, nonBillable, all: allFilteredUninvoiced.length };
-  }, [allFilteredUninvoiced]);
+    return {
+      normal,
+      deferred,
+      nonBillable,
+      all: allFilteredUninvoiced.length,
+      boundary: allFilteredBoundaryReview.length,
+      historical: allFilteredHistorical.length
+    };
+  }, [allFilteredUninvoiced, allFilteredBoundaryReview, allFilteredHistorical]);
 
   const filteredPending = useMemo(() => {
+    if (pendingViewFilter === 'historical') return allFilteredHistorical;
+    if (pendingViewFilter === 'boundary') return allFilteredBoundaryReview;
     if (pendingViewFilter === 'all') return allFilteredUninvoiced;
     return allFilteredUninvoiced.filter((b) => {
       const st = b.billingClassification?.status || 'normal';
@@ -332,7 +382,7 @@ const Invoicing = () => {
       if (pendingViewFilter === 'non_billable') return st === 'non_billable';
       return st === 'normal';
     });
-  }, [allFilteredUninvoiced, pendingViewFilter]);
+  }, [allFilteredUninvoiced, allFilteredHistorical, allFilteredBoundaryReview, pendingViewFilter]);
 
   // Las reservas aplazadas siguen computando como pendientes; las no facturables se excluyen (salvo que tengan importe o cobro)
   const totalPendingAmount = useMemo(() => {
@@ -1243,9 +1293,9 @@ const Invoicing = () => {
       {/* 4 Subpestañas (2x2 en móvil) */}
       <div className="inv-subtabs">
         {[
-          { id: 'pending', label: `Pendientes (${filteredPending.length})`, icon: Clock },
+          { id: 'pending', label: `Pendientes (${pendingStatusCounts.normal})`, icon: Clock },
           { id: 'drafts', label: `Borradores (${filteredDrafts.length})`, icon: Edit3 },
-          { id: 'issued', label: `Emitidas simuladas (${filteredIssued.length})`, icon: CheckCircle2 },
+          { id: 'issued', label: `${fiscalRuntime.isProductionFiscal ? 'Emitidas' : 'Emitidas simuladas'} (${filteredIssued.length})`, icon: CheckCircle2 },
           { id: 'summary', label: 'Resumen fiscal', icon: BarChart3 }
         ].map((tab) => {
           const isActive = activeTab === tab.id;
@@ -1279,7 +1329,9 @@ const Invoicing = () => {
                 { id: 'pending', label: `Pendientes (${pendingStatusCounts.normal})` },
                 { id: 'deferred', label: `Aplazadas (${pendingStatusCounts.deferred})` },
                 { id: 'non_billable', label: `No facturables (${pendingStatusCounts.nonBillable})` },
-                { id: 'all', label: `Todas (${pendingStatusCounts.all})` }
+                { id: 'all', label: `Todas activas (${pendingStatusCounts.all})` },
+                { id: 'boundary', label: `Revisión frontera (${pendingStatusCounts.boundary})` },
+                { id: 'historical', label: `Históricas (< ${formatDateES(billingStartDate)}) (${pendingStatusCounts.historical})` }
               ].map((opt) => {
                 const active = pendingViewFilter === opt.id;
                 return (
@@ -1335,11 +1387,15 @@ const Invoicing = () => {
             </div>
           ) : filteredPending.length === 0 ? (
             <div style={{ ...cardStyle, textAlign: 'center', color: 'var(--color-text-muted)', padding: '2rem' }}>
-              {pendingViewFilter === 'deferred'
-                ? 'No hay reservas aplazadas para los filtros seleccionados.'
-                : pendingViewFilter === 'non_billable'
-                  ? 'No hay reservas marcadas como no facturables para los filtros seleccionados.'
-                  : 'No hay reservas pendientes de facturar para los filtros seleccionados.'}
+              {pendingViewFilter === 'historical'
+                ? `No hay reservas históricas anteriores al ${formatDateES(billingStartDate)} para los filtros seleccionados.`
+                : pendingViewFilter === 'boundary'
+                  ? `No hay estancias que atraviesen el ${formatDateES(billingStartDate)} ni anticipos previos al alta fiscal para los filtros seleccionados.`
+                  : pendingViewFilter === 'deferred'
+                    ? 'No hay reservas aplazadas para los filtros seleccionados.'
+                    : pendingViewFilter === 'non_billable'
+                      ? 'No hay reservas marcadas como no facturables para los filtros seleccionados.'
+                      : `No hay reservas pendientes de facturar con entrada desde el ${formatDateES(billingStartDate)} para los filtros seleccionados.`}
             </div>
           ) : (
             filteredPending.map((b) => {
@@ -1370,6 +1426,30 @@ const Invoicing = () => {
                       <span style={{ fontSize: '0.71rem', fontWeight: 700, backgroundColor: HOUSE_COLORS[b.houseId]?.soft || '#f8fafc', color: houseColor, padding: '2px 8px', borderRadius: '999px', border: `1px solid ${houseColor}33` }}>
                         {getHouseName(b.houseId)}
                       </span>
+                      {b.isHistorical && (
+                        <span
+                          data-testid={`badge-historical-${b.id}`}
+                          style={{ fontSize: '0.71rem', fontWeight: 700, backgroundColor: '#f1f5f9', color: '#475569', padding: '2px 8px', borderRadius: '999px', border: '1px solid #cbd5e1' }}
+                        >
+                          Histórica (&lt; {formatDateES(billingStartDate)})
+                        </span>
+                      )}
+                      {b.crossesBillingStartDate && (
+                        <span
+                          data-testid={`badge-crosses-boundary-${b.id}`}
+                          style={{ fontSize: '0.71rem', fontWeight: 700, backgroundColor: '#ffedd5', color: '#9a3412', padding: '2px 8px', borderRadius: '999px', border: '1px solid #fb923c' }}
+                        >
+                          Atraviesa inicio facturación · Revisión individual
+                        </span>
+                      )}
+                      {b.hasPreStartAdvance && (
+                        <span
+                          data-testid={`badge-pre-start-advance-${b.id}`}
+                          style={{ fontSize: '0.71rem', fontWeight: 700, backgroundColor: '#ede9fe', color: '#5b21b6', padding: '2px 8px', borderRadius: '999px', border: '1px solid #a78bfa' }}
+                        >
+                          Anticipo/cobro previo al alta fiscal · Revisión individual
+                        </span>
+                      )}
                       {isDeferred && (
                         <span
                           data-testid={`badge-deferred-${b.id}`}
@@ -2676,6 +2756,7 @@ const Invoicing = () => {
               }
             }));
             setConfigError('');
+            await loadBookings();
             showTemporaryFeedback(
               fiscalRuntime.isProductionFiscal
                 ? 'Configuración fiscal guardada correctamente en PRODUCCIÓN.'

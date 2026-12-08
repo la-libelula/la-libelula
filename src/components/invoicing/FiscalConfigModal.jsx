@@ -379,10 +379,20 @@ const FiscalConfigModal = ({ isOpen, config, runtime, onSave, onClose }) => {
                   <option value="3000">3.000 € (solo si aplica autorización / art. 4.2)</option>
                 </select>
               </div>
+              <div>
+                <label style={labelStyle}>Fecha de inicio de facturación (entrada)</label>
+                <input
+                  type="date"
+                  data-testid="billing-start-date-input"
+                  value={draftConfig.defaults.billingStartDate || '2026-12-01'}
+                  onChange={(e) => updateDefaults('billingStartDate', e.target.value)}
+                  style={inputStyle}
+                />
+              </div>
             </div>
             <div style={{ fontSize: '0.74rem', color: 'var(--color-text-muted)', marginTop: '0.65rem' }}>
               {isProd
-                ? 'Nota: valores predeterminados provisionales (IVA 10 %, precios con IVA incluido, límite simplificada 400 €). Las series definitivas GR/VA permanecen inactivas hasta autorización expresa.'
+                ? 'Nota: valores predeterminados provisionales (IVA 10 %, precios con IVA incluido, límite simplificada 400 €, inicio de facturación por fecha de entrada). Las reservas anteriores no se modifican ni eliminan y pueden consultarse con el filtro de históricas.'
                 : 'Nota: tanto las series propuestas como el criterio fiscal definitivo quedan pendientes de validación por gestoría antes de habilitar emisión real.'}
             </div>
           </div>
