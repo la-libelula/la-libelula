@@ -7,7 +7,9 @@ import { PRICING_MODES, INVOICE_FORMATS } from '../../utils/invoicingCalculator'
  * Conserva el diseño visual aprobado, logotipos y colores corporativos.
  * Utiliza exclusivamente datos fiscales ficticios; no emite facturas reales.
  */
-const FiscalConfigModal = ({ isOpen, config, onSave, onClose }) => {
+const FiscalConfigModal = ({ isOpen, config, runtime, onSave, onClose }) => {
+  const isProd = Boolean(runtime?.isProductionFiscal);
+  const emissionEnabled = Boolean(runtime?.fiscalEmissionEnabled);
   const [draftConfig, setDraftConfig] = useState(() => ({
     issuer: { ...config.issuer },
     accommodations: {
@@ -137,10 +139,14 @@ const FiscalConfigModal = ({ isOpen, config, onSave, onClose }) => {
             <Settings size={19} color="var(--color-accent)" />
             <div>
               <h3 style={{ margin: 0, fontSize: '1.02rem', fontWeight: 700, color: 'white' }}>
-                Configuración fiscal y comercial (STAGING)
+                {isProd ? 'Configuración fiscal y comercial (PRODUCCIÓN)' : 'Configuración fiscal y comercial (STAGING)'}
               </h3>
               <div style={{ fontSize: '0.74rem', opacity: 0.85 }}>
-                Persistente en entorno de pruebas · Datos ficticios · Sin emisión fiscal real
+                {isProd
+                  ? emissionEnabled
+                    ? 'Entorno fiscal real · Datos oficiales del titular (Modelo 036)'
+                    : 'Datos reales del titular (Modelo 036) · Emisión fiscal desactivada'
+                  : 'Persistente en entorno de pruebas · Datos ficticios · Sin emisión fiscal real'}
               </div>
             </div>
           </div>
@@ -165,12 +171,12 @@ const FiscalConfigModal = ({ isOpen, config, onSave, onClose }) => {
           </button>
         </div>
 
-        {/* Warning */}
+        {/* Warning / Environment Notice */}
         <div
           style={{
-            backgroundColor: '#fef3c7',
-            borderBottom: '1px solid #f59e0b',
-            color: '#92400e',
+            backgroundColor: isProd ? '#eff6ff' : '#fef3c7',
+            borderBottom: isProd ? '1px solid #93c5fd' : '1px solid #f59e0b',
+            color: isProd ? '#1e3a8a' : '#92400e',
             padding: '0.5rem 1.2rem',
             fontSize: '0.76rem',
             fontWeight: 700,
@@ -180,7 +186,13 @@ const FiscalConfigModal = ({ isOpen, config, onSave, onClose }) => {
           }}
         >
           <AlertTriangle size={15} style={{ flexShrink: 0 }} />
-          <span>Entorno de pruebas (STAGING). Utiliza únicamente datos fiscales ficticios; no se emiten ni numeran facturas reales.</span>
+          <span>
+            {isProd
+              ? emissionEnabled
+                ? 'Entorno de PRODUCCIÓN con emisión fiscal activa. Verifica que todos los datos coinciden exactamente con tu Modelo 036.'
+                : 'Entorno de PRODUCCIÓN (emisión fiscal desactivada). Introduce aquí los datos reales del titular según tu Modelo 036; no se activan series ni se emiten facturas al guardar.'
+              : 'Entorno de pruebas (STAGING). Utiliza únicamente datos fiscales ficticios; no se emiten ni numeran facturas reales.'}
+          </span>
         </div>
 
         {saveError && (
@@ -205,7 +217,7 @@ const FiscalConfigModal = ({ isOpen, config, onSave, onClose }) => {
           {/* 1. Datos fiscales del titular */}
           <div style={{ border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)', padding: '0.95rem' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontWeight: 700, fontSize: '0.88rem', color: 'var(--color-primary)', marginBottom: '0.75rem' }}>
-              <Building2 size={16} /> Datos fiscales del titular emisor (ficticios)
+              <Building2 size={16} /> {isProd ? 'Datos fiscales del titular emisor (Modelo 036)' : 'Datos fiscales del titular emisor (ficticios)'}
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '0.7rem' }}>
               <div>
@@ -238,7 +250,11 @@ const FiscalConfigModal = ({ isOpen, config, onSave, onClose }) => {
               </div>
               <div>
                 <label style={labelStyle}>Correo electrónico</label>
-                <input type="email" value={draftConfig.issuer.email} onChange={(e) => updateIssuer('email', e.target.value)} style={inputStyle} />
+                <input type="email" value={draftConfig.issuer.email || ''} onChange={(e) => updateIssuer('email', e.target.value)} style={inputStyle} />
+              </div>
+              <div>
+                <label style={labelStyle}>Teléfono (opcional)</label>
+                <input type="text" value={draftConfig.issuer.phone || ''} onChange={(e) => updateIssuer('phone', e.target.value)} style={inputStyle} />
               </div>
             </div>
           </div>
@@ -298,8 +314,14 @@ const FiscalConfigModal = ({ isOpen, config, onSave, onClose }) => {
                       <input type="text" value={acc.website} readOnly style={{ ...inputStyle, backgroundColor: '#f8fafc', color: 'var(--color-text-muted)' }} />
                     </div>
                     <div>
-                      <label style={labelStyle}>Prefijo de serie propuesto (borradores)</label>
-                      <input type="text" value={acc.seriesPrefix} onChange={(e) => updateHouse(key, 'seriesPrefix', e.target.value)} style={inputStyle} />
+                      <label style={labelStyle}>{isProd ? 'Serie fiscal definitiva (inactiva)' : 'Prefijo de serie propuesto (borradores)'}</label>
+                      <input
+                        type="text"
+                        value={acc.seriesPrefix}
+                        readOnly={isProd}
+                        onChange={(e) => !isProd && updateHouse(key, 'seriesPrefix', e.target.value)}
+                        style={isProd ? { ...inputStyle, backgroundColor: '#f8fafc', color: 'var(--color-text-muted)' } : inputStyle}
+                      />
                     </div>
                     <div style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)', lineHeight: 1.35 }}>
                       Logotipo: {acc.logoNote}
@@ -313,7 +335,7 @@ const FiscalConfigModal = ({ isOpen, config, onSave, onClose }) => {
           {/* 3. Valores predeterminados de simulación */}
           <div style={{ border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)', padding: '0.95rem' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontWeight: 700, fontSize: '0.88rem', color: 'var(--color-primary)', marginBottom: '0.75rem' }}>
-              <Sliders size={16} /> Valores predeterminados de facturación (simulación)
+              <Sliders size={16} /> {isProd ? 'Valores predeterminados de facturación' : 'Valores predeterminados de facturación (simulación)'}
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: '0.7rem' }}>
               <div>
@@ -346,9 +368,22 @@ const FiscalConfigModal = ({ isOpen, config, onSave, onClose }) => {
                   <option value="exempt">Operación exenta de IVA</option>
                 </select>
               </div>
+              <div>
+                <label style={labelStyle}>Límite factura simplificada</label>
+                <select
+                  value={String(draftConfig.defaults.simplifiedLimitEur || 400)}
+                  onChange={(e) => updateDefaults('simplifiedLimitEur', Number(e.target.value))}
+                  style={inputStyle}
+                >
+                  <option value="400">400 € (límite legal general provisional)</option>
+                  <option value="3000">3.000 € (solo si aplica autorización / art. 4.2)</option>
+                </select>
+              </div>
             </div>
             <div style={{ fontSize: '0.74rem', color: 'var(--color-text-muted)', marginTop: '0.65rem' }}>
-              Nota: tanto las series propuestas como el criterio fiscal definitivo quedan pendientes de validación por gestoría antes de habilitar emisión real.
+              {isProd
+                ? 'Nota: valores predeterminados provisionales (IVA 10 %, precios con IVA incluido, límite simplificada 400 €). Las series definitivas GR/VA permanecen inactivas hasta autorización expresa.'
+                : 'Nota: tanto las series propuestas como el criterio fiscal definitivo quedan pendientes de validación por gestoría antes de habilitar emisión real.'}
             </div>
           </div>
         </div>

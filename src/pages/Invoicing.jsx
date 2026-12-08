@@ -137,7 +137,14 @@ const Invoicing = () => {
     rectifiableSummary: null,
     readOnlyPreview: false
   });
-  const [isConfigOpen, setIsConfigOpen] = useState(false);
+  const [isConfigOpen, setIsConfigOpen] = useState(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return params.get('config') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [paymentModalBookingId, setPaymentModalBookingId] = useState(null);
   const [pendingViewFilter, setPendingViewFilter] = useState('pending');
   const [openMenuBookingId, setOpenMenuBookingId] = useState(null);
@@ -2656,6 +2663,7 @@ const Invoicing = () => {
         <FiscalConfigModal
           isOpen={isConfigOpen}
           config={fiscalConfig}
+          runtime={fiscalRuntime}
           onSave={async (nextCfg) => {
             const saved = await saveFiscalConfig(nextCfg);
             setFiscalConfig((prev) => ({
@@ -2668,7 +2676,12 @@ const Invoicing = () => {
               }
             }));
             setConfigError('');
-            showTemporaryFeedback('Configuración fiscal guardada correctamente en STAGING.', 4000);
+            showTemporaryFeedback(
+              fiscalRuntime.isProductionFiscal
+                ? 'Configuración fiscal guardada correctamente en PRODUCCIÓN.'
+                : 'Configuración fiscal guardada correctamente en STAGING.',
+              4000
+            );
           }}
           onClose={() => setIsConfigOpen(false)}
         />
