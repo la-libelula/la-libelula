@@ -19,7 +19,9 @@ import {
   FileArchive,
   FileSpreadsheet,
   RotateCcw,
-  Wallet
+  Wallet,
+  MoreVertical,
+  Ban
 } from 'lucide-react';
 import { HOUSES, CHANNELS } from '../utils/constants';
 import { MOCK_FISCAL_CONFIG_DEFAULT } from '../data/invoicingMockData';
@@ -38,6 +40,7 @@ import {
 import InvoicePrepModal from '../components/invoicing/InvoicePrepModal';
 import FiscalConfigModal from '../components/invoicing/FiscalConfigModal';
 import PaymentRecordModal from '../components/invoicing/PaymentRecordModal';
+import BookingClassificationModal from '../components/invoicing/BookingClassificationModal';
 import {
   fetchFiscalConfig,
   saveFiscalConfig,
@@ -49,7 +52,8 @@ import {
   issueTestInvoiceApi,
   getInvoicePdfUrlApi,
   retryInvoicePdfApi,
-  downloadInvoicesZipApi
+  downloadInvoicesZipApi,
+  setBookingClassificationApi
 } from '../services/invoicingApi';
 import { buildIssuedInvoicesCsv, buildFiscalSummaryCsv, buildVatRegisterCsv } from '../utils/invoicingCsvExport';
 import './Invoicing.css';
@@ -129,6 +133,14 @@ const Invoicing = () => {
   });
   const [isConfigOpen, setIsConfigOpen] = useState(false);
   const [paymentModalBookingId, setPaymentModalBookingId] = useState(null);
+  const [pendingViewFilter, setPendingViewFilter] = useState('pending');
+  const [openMenuBookingId, setOpenMenuBookingId] = useState(null);
+  const [classificationModal, setClassificationModal] = useState({
+    isOpen: false,
+    mode: 'deferred',
+    booking: null
+  });
+  const [recoveringBookingId, setRecoveringBookingId] = useState(null);
   const [simFeedback, setSimFeedback] = useState('');
 
   const loadBookings = useCallback(async () => {
@@ -262,7 +274,7 @@ const Invoicing = () => {
     return true;
   };
 
-  const filteredPending = useMemo(() => {
+  const allFilteredUninvoiced = useMemo(() => {
     const list = activePendingBookings.filter((b) => matchesCommonFilters(b, 'checkIn'));
     return [...list].sort((a, b) => {
       switch (pendingSort) {
@@ -283,14 +295,60 @@ const Invoicing = () => {
     });
   }, [activePendingBookings, houseFilter, channelFilter, dateFrom, dateTo, searchQuery, pendingSort]);
 
+  const pendingStatusCounts = useMemo(() => {
+    let normal = 0;
+    let deferred = 0;
+    let nonBillable = 0;
+    for (const b of allFilteredUninvoiced) {
+      const st = b.billingClassification?.status || 'normal';
+      if (st === 'deferred') deferred += 1;
+      else if (st === 'non_billable') nonBillable += 1;
+      else normal += 1;
+    }
+    return { normal, deferred, nonBillable, all: allFilteredUninvoiced.length };
+  }, [allFilteredUninvoiced]);
+
+  const filteredPending = useMemo(() => {
+    if (pendingViewFilter === 'all') return allFilteredUninvoiced;
+    return allFilteredUninvoiced.filter((b) => {
+      const st = b.billingClassification?.status || 'normal';
+      if (pendingViewFilter === 'deferred') return st === 'deferred';
+      if (pendingViewFilter === 'non_billable') return st === 'non_billable';
+      return st === 'normal';
+    });
+  }, [allFilteredUninvoiced, pendingViewFilter]);
+
+  // Las reservas aplazadas siguen computando como pendientes; las no facturables se excluyen (salvo que tengan importe o cobro)
   const totalPendingAmount = useMemo(() => {
     let cents = 0;
-    for (const b of filteredPending) {
+    for (const b of allFilteredUninvoiced) {
+      const clsStatus = b.billingClassification?.status || 'normal';
+      if (clsStatus === 'non_billable' && b.invoicingState.pendingAmount <= 0 && (b.totalCollected || 0) <= 0) {
+        continue;
+      }
       const c = eurosToCents(b.invoicingState.pendingAmount);
       if (!Number.isNaN(c)) cents += c;
     }
     return centsToEuros(cents);
-  }, [filteredPending]);
+  }, [allFilteredUninvoiced]);
+
+  const handleRecoverBooking = async (booking) => {
+    if (recoveringBookingId) return;
+    setRecoveringBookingId(booking.id);
+    setOpenMenuBookingId(null);
+    try {
+      await setBookingClassificationApi({
+        bookingId: booking.id,
+        classification: 'normal'
+      });
+      await loadBookings();
+      showTemporaryFeedback(`Reserva ${booking.reference} recuperada en pendientes de facturación.`);
+    } catch (err) {
+      setBookingsError(err?.message || 'No se pudo recuperar la facturación de la reserva.');
+    } finally {
+      setRecoveringBookingId(null);
+    }
+  };
 
   const filteredDrafts = useMemo(
     () =>
@@ -1038,7 +1096,7 @@ const Invoicing = () => {
             Reservas pendientes
           </div>
           <div data-testid="kpi-pending" style={{ fontSize: '1.45rem', fontWeight: 800, color: 'var(--color-primary)', marginTop: '0.2rem' }}>
-            {filteredPending.length}
+            {pendingStatusCounts.normal + pendingStatusCounts.deferred}
           </div>
         </div>
 
@@ -1178,9 +1236,39 @@ const Invoicing = () => {
       {/* 1. PENDIENTES (F1-MEJ-001) */}
       {activeTab === 'pending' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.7rem' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
-            <div style={{ fontSize: '0.78rem', color: 'var(--color-text-muted)' }}>
-              Importes calculados sobre reservas pendientes y parciales (sin duplicar borradores).
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.55rem' }}>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }} role="group" aria-label="Filtro de estado de reservas pendientes">
+              {[
+                { id: 'pending', label: `Pendientes (${pendingStatusCounts.normal})` },
+                { id: 'deferred', label: `Aplazadas (${pendingStatusCounts.deferred})` },
+                { id: 'non_billable', label: `No facturables (${pendingStatusCounts.nonBillable})` },
+                { id: 'all', label: `Todas (${pendingStatusCounts.all})` }
+              ].map((opt) => {
+                const active = pendingViewFilter === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      setPendingViewFilter(opt.id);
+                      setOpenMenuBookingId(null);
+                    }}
+                    data-testid={`pending-filter-${opt.id}`}
+                    style={{
+                      padding: '0.34rem 0.7rem',
+                      borderRadius: '999px',
+                      border: active ? '1.5px solid var(--color-primary)' : '1px solid var(--color-border)',
+                      backgroundColor: active ? 'var(--color-primary)' : 'white',
+                      color: active ? 'white' : 'var(--color-text-muted)',
+                      fontWeight: active ? 700 : 600,
+                      fontSize: '0.76rem',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
             </div>
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
               <ArrowUpDown size={14} color="var(--color-text-muted)" />
@@ -1210,20 +1298,30 @@ const Invoicing = () => {
             </div>
           ) : filteredPending.length === 0 ? (
             <div style={{ ...cardStyle, textAlign: 'center', color: 'var(--color-text-muted)', padding: '2rem' }}>
-              No hay reservas pendientes de facturar para los filtros seleccionados.
+              {pendingViewFilter === 'deferred'
+                ? 'No hay reservas aplazadas para los filtros seleccionados.'
+                : pendingViewFilter === 'non_billable'
+                  ? 'No hay reservas marcadas como no facturables para los filtros seleccionados.'
+                  : 'No hay reservas pendientes de facturar para los filtros seleccionados.'}
             </div>
           ) : (
             filteredPending.map((b) => {
               const st = b.invoicingState;
               const houseColor = getHouseColor(b.houseId);
               const isAmountPending = Boolean(b.needsAmountCompletion || st.totalAmount <= 0);
+              const cls = b.billingClassification || { status: 'normal' };
+              const isDeferred = cls.status === 'deferred';
+              const isNonBillable = cls.status === 'non_billable';
+              const hasIssued = st.invoicedAmount > 0;
+              const isMenuOpen = openMenuBookingId === b.id;
               return (
                 <div
                   key={b.id}
                   className="inv-card-row"
                   style={{
                     ...cardStyle,
-                    borderLeft: `4px solid ${houseColor}`
+                    borderLeft: `4px solid ${isNonBillable ? '#64748b' : isDeferred ? '#d97706' : houseColor}`,
+                    backgroundColor: isNonBillable ? '#f8fafc' : 'var(--color-surface)'
                   }}
                 >
                   <div style={{ flex: 1, minWidth: '220px' }}>
@@ -1235,7 +1333,23 @@ const Invoicing = () => {
                       <span style={{ fontSize: '0.71rem', fontWeight: 700, backgroundColor: HOUSE_COLORS[b.houseId]?.soft || '#f8fafc', color: houseColor, padding: '2px 8px', borderRadius: '999px', border: `1px solid ${houseColor}33` }}>
                         {getHouseName(b.houseId)}
                       </span>
-                      {isAmountPending && (
+                      {isDeferred && (
+                        <span
+                          data-testid={`badge-deferred-${b.id}`}
+                          style={{ fontSize: '0.71rem', fontWeight: 700, backgroundColor: '#fef3c7', color: '#92400e', padding: '2px 8px', borderRadius: '999px', border: '1px solid #f59e0b' }}
+                        >
+                          Aplazada
+                        </span>
+                      )}
+                      {isNonBillable && (
+                        <span
+                          data-testid={`badge-non-billable-${b.id}`}
+                          style={{ fontSize: '0.71rem', fontWeight: 700, backgroundColor: '#e2e8f0', color: '#334155', padding: '2px 8px', borderRadius: '999px', border: '1px solid #cbd5e1' }}
+                        >
+                          No facturable
+                        </span>
+                      )}
+                      {isAmountPending && !isNonBillable && (
                         <span
                           data-testid={`pending-amount-badge-${b.id}`}
                           style={{ fontSize: '0.71rem', fontWeight: 700, backgroundColor: '#fef3c7', color: '#92400e', padding: '2px 8px', borderRadius: '999px', border: '1px solid #fcd34d' }}
@@ -1258,6 +1372,25 @@ const Invoicing = () => {
                     <div style={{ fontSize: '0.81rem', color: 'var(--color-text-muted)', marginTop: '0.28rem' }}>
                       Estancia: <strong>{formatDateES(b.checkIn)}</strong> a <strong>{formatDateES(b.checkOut)}</strong> ({b.nights} {b.nights === 1 ? 'noche' : 'noches'}) · {getChannelName(b.channelId)}
                     </div>
+
+                    {(isDeferred || isNonBillable) && (
+                      <div
+                        style={{
+                          fontSize: '0.76rem',
+                          color: isNonBillable ? '#475569' : '#92400e',
+                          backgroundColor: isNonBillable ? '#f1f5f9' : '#fffbeb',
+                          border: `1px solid ${isNonBillable ? '#cbd5e1' : '#fde68a'}`,
+                          borderRadius: '6px',
+                          padding: '0.35rem 0.6rem',
+                          marginTop: '0.35rem',
+                          lineHeight: 1.38
+                        }}
+                      >
+                        <strong>{cls.reasonLabel || (isNonBillable ? 'No facturable' : 'Aplazada')}</strong>
+                        {cls.reviewDate && <> · Revisión prevista: <strong>{formatDateES(cls.reviewDate)}</strong></>}
+                        {cls.notes && <> — {cls.notes}</>}
+                      </div>
+                    )}
 
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem', fontSize: '0.81rem', marginTop: '0.35rem' }}>
                       <span>
@@ -1295,8 +1428,8 @@ const Invoicing = () => {
                       </span>
                       <span>
                         Pendiente de facturar:{' '}
-                        <strong className="inv-money" style={{ color: '#0369a1' }}>
-                          {formatCurrencyES(st.pendingAmount)}
+                        <strong className="inv-money" style={{ color: isNonBillable ? '#64748b' : '#0369a1' }}>
+                          {isNonBillable ? 'Excluida (0,00 €)' : formatCurrencyES(st.pendingAmount)}
                         </strong>
                       </span>
                     </div>
@@ -1308,56 +1441,180 @@ const Invoicing = () => {
                     )}
                   </div>
 
-                  <div className="inv-card-actions" style={{ display: 'flex', gap: '0.45rem', alignItems: 'center', flexWrap: 'wrap' }}>
-                    <button
-                      type="button"
-                      onClick={() => setPaymentModalBookingId(b.id)}
-                      data-testid={`payments-btn-${b.id}`}
-                      style={{
-                        padding: '0.55rem 0.85rem',
-                        borderRadius: 'var(--radius-sm)',
-                        border: '1px solid var(--color-border)',
-                        backgroundColor: 'white',
-                        color: 'var(--color-text)',
-                        fontWeight: 600,
-                        fontSize: '0.82rem',
-                        cursor: 'pointer',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '0.38rem'
-                      }}
-                    >
-                      <Wallet size={15} /> Registrar cobro
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => (b.existingDraft ? openModalForDraft(b.existingDraft) : openModalForBooking(b))}
-                      data-testid={`prep-btn-${b.id}`}
-                      style={{
-                        padding: '0.58rem 0.95rem',
-                        borderRadius: 'var(--radius-sm)',
-                        border: b.existingDraft ? `1.5px solid ${houseColor}` : 'none',
-                        backgroundColor: b.existingDraft ? 'white' : houseColor,
-                        color: b.existingDraft ? houseColor : 'white',
-                        fontWeight: 600,
-                        fontSize: '0.83rem',
-                        cursor: 'pointer',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '0.4rem'
-                      }}
-                    >
-                      {b.existingDraft ? (
-                        <>
-                          <Edit3 size={15} /> Continuar borrador
-                        </>
-                      ) : (
-                        <>
-                          <PlusCircle size={15} />
-                          {st.billingStatus === 'partial' ? 'Preparar factura final' : 'Preparar factura'}
-                        </>
-                      )}
-                    </button>
+                  <div className="inv-card-actions" style={{ display: 'flex', gap: '0.45rem', alignItems: 'center', flexWrap: 'wrap', position: 'relative' }}>
+                    {isDeferred || isNonBillable ? (
+                      <button
+                        type="button"
+                        onClick={() => handleRecoverBooking(b)}
+                        disabled={recoveringBookingId === b.id}
+                        data-testid={`recover-btn-${b.id}`}
+                        style={{
+                          padding: '0.55rem 0.9rem',
+                          borderRadius: 'var(--radius-sm)',
+                          border: `1.5px solid ${houseColor}`,
+                          backgroundColor: 'white',
+                          color: houseColor,
+                          fontWeight: 700,
+                          fontSize: '0.82rem',
+                          cursor: recoveringBookingId === b.id ? 'not-allowed' : 'pointer',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '0.38rem'
+                        }}
+                      >
+                        <RotateCcw size={14} /> {recoveringBookingId === b.id ? 'Recuperando...' : 'Recuperar facturación'}
+                      </button>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setPaymentModalBookingId(b.id)}
+                          data-testid={`payments-btn-${b.id}`}
+                          style={{
+                            padding: '0.55rem 0.85rem',
+                            borderRadius: 'var(--radius-sm)',
+                            border: '1px solid var(--color-border)',
+                            backgroundColor: 'white',
+                            color: 'var(--color-text)',
+                            fontWeight: 600,
+                            fontSize: '0.82rem',
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '0.38rem'
+                          }}
+                        >
+                          <Wallet size={15} /> Registrar cobro
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => (b.existingDraft ? openModalForDraft(b.existingDraft) : openModalForBooking(b))}
+                          data-testid={`prep-btn-${b.id}`}
+                          style={{
+                            padding: '0.58rem 0.95rem',
+                            borderRadius: 'var(--radius-sm)',
+                            border: b.existingDraft ? `1.5px solid ${houseColor}` : 'none',
+                            backgroundColor: b.existingDraft ? 'white' : houseColor,
+                            color: b.existingDraft ? houseColor : 'white',
+                            fontWeight: 600,
+                            fontSize: '0.83rem',
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '0.4rem'
+                          }}
+                        >
+                          {b.existingDraft ? (
+                            <>
+                              <Edit3 size={15} /> Continuar borrador
+                            </>
+                          ) : (
+                            <>
+                              <PlusCircle size={15} />
+                              {st.billingStatus === 'partial' ? 'Preparar factura final' : 'Preparar factura'}
+                            </>
+                          )}
+                        </button>
+                        {!hasIssued && (
+                          <div style={{ position: 'relative' }}>
+                            <button
+                              type="button"
+                              aria-label="Más acciones sobre la reserva"
+                              aria-expanded={isMenuOpen}
+                              data-testid={`booking-menu-btn-${b.id}`}
+                              onClick={() => setOpenMenuBookingId(isMenuOpen ? null : b.id)}
+                              style={{
+                                padding: '0.52rem 0.48rem',
+                                borderRadius: 'var(--radius-sm)',
+                                border: '1px solid var(--color-border)',
+                                backgroundColor: isMenuOpen ? '#f1f5f9' : 'white',
+                                color: 'var(--color-text-muted)',
+                                cursor: 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center'
+                              }}
+                            >
+                              <MoreVertical size={16} />
+                            </button>
+                            {isMenuOpen && (
+                              <div
+                                role="menu"
+                                data-testid={`booking-menu-${b.id}`}
+                                style={{
+                                  position: 'absolute',
+                                  right: 0,
+                                  top: 'calc(100% + 4px)',
+                                  minWidth: '215px',
+                                  backgroundColor: 'white',
+                                  border: '1px solid var(--color-border)',
+                                  borderRadius: 'var(--radius-sm)',
+                                  boxShadow: '0 8px 24px rgba(15, 31, 19, 0.14)',
+                                  zIndex: 50,
+                                  padding: '0.3rem',
+                                  display: 'flex',
+                                  flexDirection: 'column',
+                                  gap: '0.15rem'
+                                }}
+                              >
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  data-testid={`menu-defer-${b.id}`}
+                                  onClick={() => {
+                                    setOpenMenuBookingId(null);
+                                    setClassificationModal({ isOpen: true, mode: 'deferred', booking: b });
+                                  }}
+                                  style={{
+                                    width: '100%',
+                                    textAlign: 'left',
+                                    padding: '0.48rem 0.65rem',
+                                    border: 'none',
+                                    borderRadius: '6px',
+                                    backgroundColor: 'transparent',
+                                    color: '#92400e',
+                                    fontSize: '0.81rem',
+                                    fontWeight: 600,
+                                    cursor: 'pointer',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '0.45rem'
+                                  }}
+                                >
+                                  <Clock size={14} /> Aplazar facturación
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  data-testid={`menu-non-billable-${b.id}`}
+                                  onClick={() => {
+                                    setOpenMenuBookingId(null);
+                                    setClassificationModal({ isOpen: true, mode: 'non_billable', booking: b });
+                                  }}
+                                  style={{
+                                    width: '100%',
+                                    textAlign: 'left',
+                                    padding: '0.48rem 0.65rem',
+                                    border: 'none',
+                                    borderRadius: '6px',
+                                    backgroundColor: 'transparent',
+                                    color: '#334155',
+                                    fontSize: '0.81rem',
+                                    fontWeight: 600,
+                                    cursor: 'pointer',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '0.45rem'
+                                  }}
+                                >
+                                  <Ban size={14} /> Marcar como no facturable
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </>
+                    )}
                   </div>
                 </div>
               );
@@ -2344,6 +2601,24 @@ const Invoicing = () => {
           )}
           onClose={() => setPaymentModalBookingId(null)}
           onPaymentsChanged={loadBookings}
+        />
+      )}
+
+      {classificationModal.isOpen && classificationModal.booking && (
+        <BookingClassificationModal
+          isOpen={classificationModal.isOpen}
+          mode={classificationModal.mode}
+          booking={classificationModal.booking}
+          houseName={getHouseName(classificationModal.booking.houseId)}
+          onClose={() => setClassificationModal({ isOpen: false, mode: 'deferred', booking: null })}
+          onSaved={async (savedMode) => {
+            await loadBookings();
+            showTemporaryFeedback(
+              savedMode === 'non_billable'
+                ? `Reserva ${classificationModal.booking.reference} marcada como no facturable.`
+                : `Facturación aplazada para la reserva ${classificationModal.booking.reference}.`
+            );
+          }}
         />
       )}
 

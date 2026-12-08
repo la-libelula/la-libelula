@@ -413,7 +413,8 @@ export function getBookingInvoicingState(booking, issuedInvoices = []) {
  */
 export function evaluateDraftCompleteness(draft) {
   const missingFields = [];
-  if (!draft?.customer?.name?.trim()) {
+  const isSimplified = draft?.invoiceFormat === INVOICE_FORMATS.SIMPLIFIED;
+  if (!isSimplified && !draft?.customer?.name?.trim()) {
     missingFields.push('Nombre / Razón social');
   }
   if (draft?.invoiceFormat === INVOICE_FORMATS.COMPLETE) {

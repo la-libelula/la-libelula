@@ -444,7 +444,7 @@ const InvoicePrepModal = ({
       errors.rectificationReason = 'Indica el motivo de rectificación (mínimo 5 caracteres).';
       missingLabels.push('Motivo de rectificación');
     }
-    if (!customer.name.trim()) {
+    if (invoiceFormat !== INVOICE_FORMATS.SIMPLIFIED && !customer.name.trim()) {
       errors.customerName = 'Indica el nombre y apellidos o razón social del receptor.';
       missingLabels.push('Nombre / Razón social');
     }
@@ -1537,7 +1537,9 @@ const InvoicePrepModal = ({
 
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(195px, 1fr))', gap: '0.7rem' }}>
                   <div>
-                    <label style={labelStyle} htmlFor="cust-name">Nombre / Razón social *</label>
+                    <label style={labelStyle} htmlFor="cust-name">
+                      Nombre / Razón social {invoiceFormat === INVOICE_FORMATS.COMPLETE ? '*' : '(opcional en simplificada)'}
+                    </label>
                     <input
                       id="cust-name"
                       type="text"
