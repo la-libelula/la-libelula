@@ -35,7 +35,8 @@ import {
   eurosToCents,
   centsToEuros,
   TAX_TREATMENTS,
-  INVOICE_KINDS
+  INVOICE_KINDS,
+  INVOICE_FORMATS
 } from '../utils/invoicingCalculator';
 import InvoicePrepModal from '../components/invoicing/InvoicePrepModal';
 import FiscalConfigModal from '../components/invoicing/FiscalConfigModal';
