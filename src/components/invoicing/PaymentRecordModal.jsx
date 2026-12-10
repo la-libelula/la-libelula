@@ -58,7 +58,7 @@ const PaymentRecordModal = ({ isOpen, booking, houseName, onClose, onPaymentsCha
       });
       setAmount('');
       setNotes('');
-      setSuccessMsg('Cobro registrado correctamente en STAGING.');
+      setSuccessMsg('Cobro registrado correctamente.');
       await onPaymentsChanged?.();
     } catch (err) {
       setError(err?.message || 'No se pudo registrar el cobro.');
