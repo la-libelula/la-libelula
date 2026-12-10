@@ -95,7 +95,9 @@ const InvoiceA4Preview = ({
               : 'FACTURA DE PRUEBA — SIN VALIDEZ FISCAL'
             : isRectifying
               ? 'BORRADOR DE FACTURA RECTIFICATIVA — SIN VALIDEZ FISCAL'
-              : 'BORRADOR DE SIMULACIÓN — SIN VALIDEZ FISCAL'}
+              : isFiscalReal
+                ? 'BORRADOR — SIN VALIDEZ FISCAL'
+                : 'BORRADOR DE SIMULACIÓN — SIN VALIDEZ FISCAL'}
         </div>
       )}
 

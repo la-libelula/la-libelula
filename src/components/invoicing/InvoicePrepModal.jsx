@@ -42,10 +42,13 @@ const InvoicePrepModal = ({
   readOnlyPreview = false,
   invoicedAdvanceFromHistory = 0,
   fiscalConfig = MOCK_FISCAL_CONFIG_DEFAULT,
+  runtime = null,
   onClose,
   onSaveDraft,
   onConfirmSimulation
 }) => {
+  const isProd = Boolean(runtime?.isProductionFiscal);
+  const emissionEnabled = Boolean(runtime?.fiscalEmissionEnabled);
   const isRectifying = Boolean(
     rectifyingInvoice || initialDraft?.invoiceKind === INVOICE_KINDS.RECTIFYING
   );
@@ -463,7 +466,9 @@ const InvoicePrepModal = ({
       setFieldErrors(errors);
       setValidationError(
         strictForSim
-          ? `No se puede confirmar la simulación. Faltan datos obligatorios: ${missingLabels.join(', ')}.`
+          ? isProd
+            ? `No se puede confirmar la factura. Faltan datos obligatorios: ${missingLabels.join(', ')}.`
+            : `No se puede confirmar la simulación. Faltan datos obligatorios: ${missingLabels.join(', ')}.`
           : `Revisa los datos obligatorios: ${missingLabels.join(', ')}.`
       );
       return false;
@@ -578,7 +583,7 @@ const InvoicePrepModal = ({
       payload.idempotencyKey = resolveIdempotencyKey('draft', payload);
       await onSaveDraft?.(payload);
     } catch (err) {
-      setValidationError(err?.message || 'No se pudo guardar el borrador en STAGING.');
+      setValidationError(err?.message || (isProd ? 'No se pudo guardar el borrador.' : 'No se pudo guardar el borrador en STAGING.'));
     } finally {
       setIsSavingDraft(false);
       saveLockRef.current = false;
@@ -606,7 +611,7 @@ const InvoicePrepModal = ({
       payload.idempotencyKey = resolveIdempotencyKey('issue', payload);
       await onConfirmSimulation?.(payload);
     } catch (err) {
-      setValidationError(err?.message || 'No se pudo confirmar la factura de prueba en STAGING.');
+      setValidationError(err?.message || (isProd ? 'No se pudo confirmar la factura.' : 'No se pudo confirmar la factura de prueba en STAGING.'));
       setShowIssueConfirm(false);
     } finally {
       setIsConfirming(false);
@@ -702,8 +707,12 @@ const InvoicePrepModal = ({
             <div>
               <h3 style={{ margin: 0, fontSize: '1.02rem', fontWeight: 700, color: 'white' }}>
                 {showPreview
-                  ? 'Vista previa de factura simulada (A4)'
-                  : 'Asistente de preparación de factura (Simulación)'}
+                  ? isProd
+                    ? 'Vista previa de factura (A4)'
+                    : 'Vista previa de factura simulada (A4)'
+                  : isProd
+                    ? 'Asistente de preparación de factura'
+                    : 'Asistente de preparación de factura (Simulación)'}
               </h3>
               <div style={{ fontSize: '0.74rem', opacity: 0.88 }}>
                 {accommodation.commercialName} · Ref. {initialDraft?.bookingReference || booking?.reference || 'DEMO'}
@@ -731,23 +740,29 @@ const InvoicePrepModal = ({
           </button>
         </div>
 
-        {/* Simulation Watermark Banner */}
-        <div
-          style={{
-            backgroundColor: '#fef3c7',
-            borderBottom: '1px solid #f59e0b',
-            color: '#92400e',
-            padding: '0.45rem 1.2rem',
-            fontSize: '0.76rem',
-            fontWeight: 700,
-            display: 'flex',
-            alignItems: 'center',
-            gap: '0.5rem'
-          }}
-        >
-          <AlertTriangle size={15} style={{ flexShrink: 0 }} />
-          <span>ENTORNO DE PRUEBAS (STAGING) — Borradores persistentes y facturas de prueba sin validez fiscal.</span>
-        </div>
+        {/* Environment Watermark Banner */}
+        {(!isProd || !emissionEnabled) && (
+          <div
+            style={{
+              backgroundColor: '#fef3c7',
+              borderBottom: '1px solid #f59e0b',
+              color: '#92400e',
+              padding: '0.45rem 1.2rem',
+              fontSize: '0.76rem',
+              fontWeight: 700,
+              display: 'flex',
+              alignItems: 'center',
+              gap: '0.5rem'
+            }}
+          >
+            <AlertTriangle size={15} style={{ flexShrink: 0 }} />
+            <span>
+              {isProd
+                ? 'Emisión fiscal temporalmente desactivada. Puedes preparar y guardar borradores'
+                : 'ENTORNO DE PRUEBAS (STAGING) — Borradores persistentes y facturas de prueba sin validez fiscal.'}
+            </span>
+          </div>
+        )}
 
         {/* Body */}
         <div className="inv-modal-body" data-testid="invoice-modal-body">
@@ -817,7 +832,11 @@ const InvoicePrepModal = ({
               customer={customer}
               accommodation={accommodation}
               calc={calc}
-              isIssued={Boolean(readOnlyPreview && initialDraft?.status === 'simulated_issued')}
+              isIssued={Boolean(
+                readOnlyPreview &&
+                  (initialDraft?.status === 'issued' || initialDraft?.status === 'simulated_issued')
+              )}
+              isFiscalReal={isProd}
               rectifiedDocumentNumber={
                 initialDraft?.rectifiedDocumentNumber || origDoc?.simNumber || ''
               }
@@ -1765,7 +1784,7 @@ const InvoicePrepModal = ({
                       gap: '0.35rem'
                     }}
                   >
-                    <Eye size={15} /> Vista previa simulada
+                    <Eye size={15} /> {isProd ? 'Vista previa' : 'Vista previa simulada'}
                   </button>
                 </>
               )}
@@ -1787,12 +1806,18 @@ const InvoicePrepModal = ({
                   <div style={{ fontSize: '0.84rem', fontWeight: 700, color: '#92400e' }}>
                     {isRectifying
                       ? `¿Confirmar factura rectificativa para ${customer.name || 'el cliente'} (efecto neto ${formatCurrencyES(calc.totalAmount)})?`
-                      : `¿Confirmar factura de prueba para ${customer.name || 'el cliente'} por ${formatCurrencyES(calc.totalAmount)}?`}
+                      : isProd
+                        ? `¿Confirmar factura para ${customer.name || 'el cliente'} por ${formatCurrencyES(calc.totalAmount)}?`
+                        : `¿Confirmar factura de prueba para ${customer.name || 'el cliente'} por ${formatCurrencyES(calc.totalAmount)}?`}
                   </div>
                   <div style={{ fontSize: '0.78rem', color: '#78350f', lineHeight: 1.45 }}>
-                    {isRectifying
-                      ? 'Se asignará numeración independiente de rectificativa (SIM-R-...), se generará el PDF oficial de pruebas en almacenamiento privado y la factura original permanecerá inmutable.'
-                      : 'Se asignará numeración secuencial de simulación (sin validez fiscal), se generará el PDF oficial de pruebas en almacenamiento privado y el documento confirmado no podrá editarse ni eliminarse.'}
+                    {isProd
+                      ? isRectifying
+                        ? 'Se asignará numeración fiscal rectificativa definitiva, se generará el PDF en almacenamiento privado y la factura original permanecerá inmutable.'
+                        : 'Se asignará numeración fiscal definitiva, se generará el PDF en almacenamiento privado y el documento confirmado no podrá editarse ni eliminarse.'
+                      : isRectifying
+                        ? 'Se asignará numeración independiente de rectificativa (SIM-R-...), se generará el PDF oficial de pruebas en almacenamiento privado y la factura original permanecerá inmutable.'
+                        : 'Se asignará numeración secuencial de simulación (sin validez fiscal), se generará el PDF oficial de pruebas en almacenamiento privado y el documento confirmado no podrá editarse ni eliminarse.'}
                   </div>
                   <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
                     <button
@@ -1833,7 +1858,7 @@ const InvoicePrepModal = ({
                         gap: '0.35rem'
                       }}
                     >
-                      <CheckCircle2 size={15} /> {isConfirming ? 'Emitiendo y generando PDF...' : 'Sí, confirmar factura de prueba'}
+                      <CheckCircle2 size={15} /> {isConfirming ? 'Emitiendo y generando PDF...' : isProd ? 'Sí, confirmar factura' : 'Sí, confirmar factura de prueba'}
                     </button>
                   </div>
                 </div>
@@ -1858,7 +1883,7 @@ const InvoicePrepModal = ({
                     gap: '0.35rem'
                   }}
                 >
-                  <CheckCircle2 size={15} /> {isRectifying ? 'Confirmar factura rectificativa' : 'Confirmar factura de prueba'}
+                  <CheckCircle2 size={15} /> {isRectifying ? 'Confirmar factura rectificativa' : isProd ? 'Confirmar factura' : 'Confirmar factura de prueba'}
                 </button>
               )}
             </div>

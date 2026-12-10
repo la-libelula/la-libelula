@@ -164,7 +164,7 @@ const Invoicing = () => {
       setAllBookings(Array.isArray(data?.bookings) ? data.bookings : []);
     } catch (err) {
       setAllBookings([]);
-      setBookingsError(err?.message || 'No se pudieron cargar las reservas desde STAGING.');
+      setBookingsError(err?.message || 'No se pudieron cargar las reservas.');
     } finally {
       setBookingsLoading(false);
     }
@@ -178,7 +178,7 @@ const Invoicing = () => {
       setDrafts(Array.isArray(list) ? list : []);
     } catch (err) {
       setDrafts([]);
-      setDraftsError(err?.message || 'No se pudieron cargar los borradores desde STAGING.');
+      setDraftsError(err?.message || 'No se pudieron cargar los borradores.');
     } finally {
       setDraftsLoading(false);
     }
@@ -192,7 +192,7 @@ const Invoicing = () => {
       setIssuedInvoices(Array.isArray(list) ? list : []);
     } catch (err) {
       setIssuedInvoices([]);
-      setIssuedError(err?.message || 'No se pudieron cargar las facturas de prueba desde STAGING.');
+      setIssuedError(err?.message || 'No se pudieron cargar las facturas emitidas.');
     } finally {
       setIssuedLoading(false);
     }
@@ -219,7 +219,7 @@ const Invoicing = () => {
         }
       } catch (err) {
         if (!cancelled) {
-          setConfigError(err?.message || 'No se pudo cargar la configuración fiscal desde STAGING.');
+          setConfigError(err?.message || 'No se pudo cargar la configuración fiscal.');
         }
       }
     })();
@@ -658,8 +658,12 @@ const Invoicing = () => {
     const completeness = evaluateDraftCompleteness(saved);
     showTemporaryFeedback(
       completeness.isComplete
-        ? 'Borrador guardado en STAGING con datos completos (sin numeración ni validez fiscal).'
-        : `Borrador guardado en STAGING (datos incompletos: faltan ${completeness.missingFields.join(', ')}).`,
+        ? fiscalRuntime.isProductionFiscal
+          ? 'Borrador guardado con datos completos (sin numeración ni validez fiscal).'
+          : 'Borrador guardado en STAGING con datos completos (sin numeración ni validez fiscal).'
+        : fiscalRuntime.isProductionFiscal
+          ? `Borrador guardado (datos incompletos: faltan ${completeness.missingFields.join(', ')}).`
+          : `Borrador guardado en STAGING (datos incompletos: faltan ${completeness.missingFields.join(', ')}).`,
       4500
     );
   };
@@ -678,8 +682,12 @@ const Invoicing = () => {
       setActiveTab('issued');
       showTemporaryFeedback(
         pdfOk
-          ? `Factura de prueba ${invoice.simNumber} confirmada y PDF generado correctamente en STAGING (sin validez fiscal).`
-          : `Factura de prueba ${invoice.simNumber} confirmada, pero falló el PDF (${pdfError || 'error'}). Puedes pulsar «Reintentar PDF» sin emitir otra factura.`,
+          ? fiscalRuntime.isProductionFiscal
+            ? `Factura ${invoice.simNumber} confirmada y PDF generado correctamente.`
+            : `Factura de prueba ${invoice.simNumber} confirmada y PDF generado correctamente en STAGING (sin validez fiscal).`
+          : fiscalRuntime.isProductionFiscal
+            ? `Factura ${invoice.simNumber} confirmada, pero falló el PDF (${pdfError || 'error'}). Puedes pulsar «Reintentar PDF» sin emitir otra factura.`
+            : `Factura de prueba ${invoice.simNumber} confirmada, pero falló el PDF (${pdfError || 'error'}). Puedes pulsar «Reintentar PDF» sin emitir otra factura.`,
         6500
       );
     } finally {
@@ -894,9 +902,14 @@ const Invoicing = () => {
       await deleteDraftApi(draftId);
       setDrafts((prev) => prev.filter((d) => d.id !== draftId));
       setPendingDeleteDraftId(null);
-      showTemporaryFeedback('Borrador eliminado correctamente de STAGING.', 3500);
+      showTemporaryFeedback(
+        fiscalRuntime.isProductionFiscal
+          ? 'Borrador eliminado correctamente.'
+          : 'Borrador eliminado correctamente de STAGING.',
+        3500
+      );
     } catch (err) {
-      setDraftsError(err?.message || 'No se pudo eliminar el borrador en STAGING.');
+      setDraftsError(err?.message || 'No se pudo eliminar el borrador.');
     } finally {
       setDeletingDraftId(null);
     }
@@ -1007,7 +1020,7 @@ const Invoicing = () => {
           }}
         >
           <AlertTriangle size={18} style={{ flexShrink: 0 }} />
-          <span>MODO PRODUCCIÓN (EMISIÓN BLOQUEADA EN SERVIDOR) — Puedes consultar reservas, registrar cobros y preparar borradores, pero no se emitirán facturas reales hasta activar la emisión fiscal.</span>
+          <span>Emisión fiscal temporalmente desactivada. Puedes preparar y guardar borradores</span>
         </div>
       ) : null}
 
@@ -1379,11 +1392,13 @@ const Invoicing = () => {
 
           {bookingsLoading ? (
             <div style={{ ...cardStyle, textAlign: 'center', color: 'var(--color-text-muted)', padding: '2rem' }}>
-              Cargando reservas desde STAGING...
+              {fiscalRuntime.isProductionFiscal ? 'Cargando reservas...' : 'Cargando reservas desde STAGING...'}
             </div>
           ) : bookingsError ? (
             <div style={{ ...cardStyle, textAlign: 'center', color: '#991b1b', padding: '2rem' }}>
-              No se han podido recuperar las reservas de STAGING. Pulsa «Reintentar» para volver a intentarlo.
+              {fiscalRuntime.isProductionFiscal
+                ? 'No se han podido recuperar las reservas. Pulsa «Reintentar» para volver a intentarlo.'
+                : 'No se han podido recuperar las reservas de STAGING. Pulsa «Reintentar» para volver a intentarlo.'}
             </div>
           ) : filteredPending.length === 0 ? (
             <div style={{ ...cardStyle, textAlign: 'center', color: 'var(--color-text-muted)', padding: '2rem' }}>
@@ -1744,16 +1759,20 @@ const Invoicing = () => {
       {activeTab === 'drafts' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.7rem' }}>
           <div style={{ fontSize: '0.78rem', color: 'var(--color-text-muted)' }}>
-            Los borradores permanecen en esta pestaña aunque se completen sus datos hasta que confirmes la simulación o los elimines expresamente. No suman al total facturado ni al IVA.
+            {fiscalRuntime.isProductionFiscal
+              ? 'Los borradores permanecen en esta pestaña aunque se completen sus datos hasta que los confirmes o elimines expresamente. No suman al total facturado ni al IVA.'
+              : 'Los borradores permanecen en esta pestaña aunque se completen sus datos hasta que confirmes la simulación o los elimines expresamente. No suman al total facturado ni al IVA.'}
           </div>
 
           {draftsLoading ? (
             <div style={{ ...cardStyle, textAlign: 'center', color: 'var(--color-text-muted)', padding: '2rem' }}>
-              Cargando borradores guardados en STAGING...
+              {fiscalRuntime.isProductionFiscal ? 'Cargando borradores...' : 'Cargando borradores guardados en STAGING...'}
             </div>
           ) : filteredDrafts.length === 0 ? (
             <div style={{ ...cardStyle, textAlign: 'center', color: 'var(--color-text-muted)', padding: '2rem' }}>
-              No hay borradores guardados en STAGING para los filtros seleccionados.
+              {fiscalRuntime.isProductionFiscal
+                ? 'No hay borradores guardados para los filtros seleccionados.'
+                : 'No hay borradores guardados en STAGING para los filtros seleccionados.'}
             </div>
           ) : (
             filteredDrafts.map((d) => {
@@ -2075,11 +2094,13 @@ const Invoicing = () => {
 
           {issuedLoading ? (
             <div style={{ ...cardStyle, textAlign: 'center', color: 'var(--color-text-muted)', padding: '2rem' }}>
-              Cargando facturas de prueba desde STAGING...
+              {fiscalRuntime.isProductionFiscal ? 'Cargando facturas emitidas...' : 'Cargando facturas de prueba desde STAGING...'}
             </div>
           ) : filteredIssued.length === 0 ? (
             <div style={{ ...cardStyle, textAlign: 'center', color: 'var(--color-text-muted)', padding: '2rem' }}>
-              No hay documentos simulados emitidos para los filtros seleccionados.
+              {fiscalRuntime.isProductionFiscal
+                ? 'No hay facturas emitidas para los filtros seleccionados.'
+                : 'No hay documentos simulados emitidos para los filtros seleccionados.'}
             </div>
           ) : (
             filteredIssued.map((inv) => {
@@ -2366,7 +2387,10 @@ const Invoicing = () => {
               }}
             >
               <span>
-                Criterio temporal activo: <strong>{summaryDateBasis === 'operationDate' ? 'Fecha de operación' : 'Fecha de emisión'}</strong> · Excluye borradores, cobros sin facturar y comisiones de plataformas. Documentación de prueba sin validez fiscal (adecuación normativa pendiente de F5).
+                Criterio temporal activo: <strong>{summaryDateBasis === 'operationDate' ? 'Fecha de operación' : 'Fecha de emisión'}</strong> · Excluye borradores, cobros sin facturar y comisiones de plataformas.{' '}
+            {fiscalRuntime.isProductionFiscal
+              ? 'Resumen calculado sobre facturas confirmadas.'
+              : 'Documentación de prueba sin validez fiscal (entorno STAGING).'}
               </span>
             </div>
 
@@ -2703,6 +2727,7 @@ const Invoicing = () => {
           readOnlyPreview={modalState.readOnlyPreview}
           invoicedAdvanceFromHistory={modalAdvanceFromHistory}
           fiscalConfig={fiscalConfig}
+          runtime={fiscalRuntime}
           onClose={closeModal}
           onSaveDraft={handleSaveDraft}
           onConfirmSimulation={handleConfirmSimulation}
