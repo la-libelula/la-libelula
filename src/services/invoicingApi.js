@@ -8,6 +8,7 @@ const INVOICING_INVOICE_PDF_ENDPOINT = '/api/auth/check?action=invoicing-invoice
 const INVOICING_INVOICES_ZIP_ENDPOINT = '/api/auth/check?action=invoicing-invoices-zip';
 const INVOICING_PAYMENTS_ENDPOINT = '/api/auth/check?action=invoicing-payments';
 const INVOICING_BOOKING_CLASSIFICATION_ENDPOINT = '/api/auth/check?action=invoicing-booking-classification';
+const INVOICING_BOOKING_CUSTOMER_ENDPOINT = '/api/auth/check?action=invoicing-booking-customer';
 
 async function getAuthHeaders() {
   const { data: { session }, error } = await supabase.auth.getSession();
@@ -254,6 +255,28 @@ export async function setBookingClassificationApi(classificationPayload) {
   if (!res.ok || !payload?.ok) {
     const err = new Error(
       payload?.error || `No se pudo actualizar la clasificación de la reserva (HTTP ${res.status}).`
+    );
+    if (payload?.code) err.code = payload.code;
+    throw err;
+  }
+  return payload;
+}
+
+export async function saveBookingCustomerApi(customerPayload) {
+  const headers = await getAuthHeaders();
+  const res = await fetch(INVOICING_BOOKING_CUSTOMER_ENDPOINT, {
+    method: 'POST',
+    headers: {
+      ...headers,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify(customerPayload)
+  });
+
+  const payload = await res.json().catch(() => null);
+  if (!res.ok || !payload?.ok) {
+    const err = new Error(
+      payload?.error || `No se pudieron guardar los datos fiscales del cliente (HTTP ${res.status}).`
     );
     if (payload?.code) err.code = payload.code;
     throw err;

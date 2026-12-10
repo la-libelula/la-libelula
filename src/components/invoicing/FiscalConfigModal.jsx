@@ -310,6 +310,16 @@ const FiscalConfigModal = ({ isOpen, config, runtime, onSave, onClose }) => {
                       <input type="text" value={acc.commercialName} onChange={(e) => updateHouse(key, 'commercialName', e.target.value)} style={inputStyle} />
                     </div>
                     <div>
+                      <label style={labelStyle}>Dirección del alojamiento (aparece en Detalle de la estancia)</label>
+                      <textarea
+                        rows={2}
+                        data-testid={`config-address-${key}`}
+                        value={acc.accommodationAddress || ''}
+                        onChange={(e) => updateHouse(key, 'accommodationAddress', e.target.value)}
+                        style={{ ...inputStyle, resize: 'vertical', fontFamily: 'inherit', lineHeight: 1.35 }}
+                      />
+                    </div>
+                    <div>
                       <label style={labelStyle}>Página web</label>
                       <input type="text" value={acc.website} readOnly style={{ ...inputStyle, backgroundColor: '#f8fafc', color: 'var(--color-text-muted)' }} />
                     </div>

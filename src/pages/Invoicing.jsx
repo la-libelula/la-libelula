@@ -53,7 +53,8 @@ import {
   getInvoicePdfUrlApi,
   retryInvoicePdfApi,
   downloadInvoicesZipApi,
-  setBookingClassificationApi
+  setBookingClassificationApi,
+  saveBookingCustomerApi
 } from '../services/invoicingApi';
 import { buildIssuedInvoicesCsv, buildFiscalSummaryCsv, buildVatRegisterCsv } from '../utils/invoicingCsvExport';
 import './Invoicing.css';
@@ -264,23 +265,48 @@ const Invoicing = () => {
         )
       );
       const requiresBoundaryReview = crossesBillingStartDate || (!isHistorical && hasPreStartAdvance);
+      const hasActiveDraftForPending =
+        invoicingState.billingStatus === 'partial'
+          ? matchingDrafts.some((d) => d.invoiceKind === INVOICE_KINDS.FINAL)
+          : matchingDrafts.length > 0;
+      const cust = b.customerDefaults || {};
+      const defaultFmt = fiscalConfig?.defaults?.invoiceFormat || INVOICE_FORMATS.COMPLETE;
+      const hasCompleteCustomerFiscalData =
+        defaultFmt === INVOICE_FORMATS.SIMPLIFIED
+          ? true
+          : Boolean(
+              cust.name?.trim() &&
+              cust.taxId?.trim() &&
+              cust.address?.trim() &&
+              cust.postalCode?.trim() &&
+              cust.city?.trim() &&
+              cust.province?.trim()
+            );
       return {
         ...b,
         invoicingState,
         existingDraft,
         hasDraft: Boolean(existingDraft),
+        hasActiveDraftForPending,
+        hasCompleteCustomerFiscalData,
         isHistorical,
         crossesBillingStartDate,
         hasPreStartAdvance,
         requiresBoundaryReview
       };
     });
-  }, [allBookings, issuedInvoices, drafts, billingStartDate]);
+  }, [allBookings, issuedInvoices, drafts, billingStartDate, fiscalConfig?.defaults?.invoiceFormat]);
 
-  // Reservas pendientes ordinarias (check_in >= fecha de inicio de facturación, excluye facturadas e históricas)
-  const activePendingBookings = useMemo(
+  // Todas las reservas activas sin facturar completamente (para KPIs económicos, incluyendo las que tienen borrador)
+  const allActiveUninvoicedBookings = useMemo(
     () => bookingsWithState.filter((b) => !b.isHistorical && b.invoicingState.billingStatus !== 'invoiced'),
     [bookingsWithState]
+  );
+
+  // MEJ-02: Reservas en pestaña Pendientes (excluye las que ya tienen borrador activo para evitar duplicación)
+  const activePendingBookings = useMemo(
+    () => allActiveUninvoicedBookings.filter((b) => !b.hasActiveDraftForPending),
+    [allActiveUninvoicedBookings]
   );
 
   // Reservas históricas anteriores a la fecha de inicio (consulta excepcional, nunca marcadas automáticamente)
@@ -384,10 +410,16 @@ const Invoicing = () => {
     });
   }, [allFilteredUninvoiced, allFilteredHistorical, allFilteredBoundaryReview, pendingViewFilter]);
 
+  // MEJ-02: Indicadores económicos pendientes incluyen TODAS las reservas activas sin facturar (con o sin borrador)
+  const allFilteredActiveUninvoicedForKpi = useMemo(
+    () => allActiveUninvoicedBookings.filter((b) => matchesCommonFilters(b, 'checkIn')),
+    [allActiveUninvoicedBookings, houseFilter, channelFilter, dateFrom, dateTo, searchQuery]
+  );
+
   // Las reservas aplazadas siguen computando como pendientes; las no facturables se excluyen (salvo que tengan importe o cobro)
   const totalPendingAmount = useMemo(() => {
     let cents = 0;
-    for (const b of allFilteredUninvoiced) {
+    for (const b of allFilteredActiveUninvoicedForKpi) {
       const clsStatus = b.billingClassification?.status || 'normal';
       if (clsStatus === 'non_billable' && b.invoicingState.pendingAmount <= 0 && (b.totalCollected || 0) <= 0) {
         continue;
@@ -396,7 +428,7 @@ const Invoicing = () => {
       if (!Number.isNaN(c)) cents += c;
     }
     return centsToEuros(cents);
-  }, [allFilteredUninvoiced]);
+  }, [allFilteredActiveUninvoicedForKpi]);
 
   const handleRecoverBooking = async (booking) => {
     if (recoveringBookingId) return;
@@ -642,6 +674,14 @@ const Invoicing = () => {
     });
   };
 
+  // MEJ-01: Guardar datos fiscales del cliente independientemente de la creación de borradores
+  const handleSaveCustomer = async ({ bookingId, customer }) => {
+    const result = await saveBookingCustomerApi({ bookingId, customer });
+    await loadBookings();
+    showTemporaryFeedback('Datos fiscales del cliente guardados correctamente.', 4000);
+    return result;
+  };
+
   // F2.5: Guardar o editar borrador de forma persistente en STAGING (con cálculo y deduplicación en servidor)
   const handleSaveDraft = async (payload) => {
     const saved = await saveDraftApi(payload);
@@ -653,6 +693,7 @@ const Invoicing = () => {
       return [saved, ...prev];
     });
     setDraftsError('');
+    await loadBookings();
     closeModal();
     setActiveTab('drafts');
     const completeness = evaluateDraftCompleteness(saved);
@@ -1494,9 +1535,26 @@ const Invoicing = () => {
                           Facturada parcialmente
                         </span>
                       )}
+                      {!isNonBillable && !b.isHistorical && (
+                        b.hasCompleteCustomerFiscalData ? (
+                          <span
+                            data-testid={`badge-customer-complete-${b.id}`}
+                            style={{ fontSize: '0.71rem', fontWeight: 600, backgroundColor: '#dcfce7', color: '#166534', padding: '2px 8px', borderRadius: '999px' }}
+                          >
+                            Datos fiscales completos
+                          </span>
+                        ) : (
+                          <span
+                            data-testid={`badge-customer-missing-${b.id}`}
+                            style={{ fontSize: '0.71rem', fontWeight: 600, backgroundColor: '#fef3c7', color: '#92400e', padding: '2px 8px', borderRadius: '999px' }}
+                          >
+                            Faltan datos fiscales
+                          </span>
+                        )
+                      )}
                       {b.hasDraft && (
                         <span style={{ fontSize: '0.71rem', fontWeight: 600, backgroundColor: '#e0f2fe', color: '#0369a1', padding: '2px 8px', borderRadius: '999px' }}>
-                          Con borrador guardado
+                          Continuar borrador
                         </span>
                       )}
                     </div>
@@ -1800,16 +1858,19 @@ const Invoicing = () => {
                           data-testid={`draft-status-complete-${d.id}`}
                           style={{ fontSize: '0.71rem', fontWeight: 700, backgroundColor: '#dcfce7', color: '#166534', padding: '2px 8px', borderRadius: '999px' }}
                         >
-                          Datos completos (sin validez fiscal)
+                          Datos fiscales completos
                         </span>
                       ) : (
                         <span
                           data-testid={`draft-status-incomplete-${d.id}`}
-                          style={{ fontSize: '0.71rem', fontWeight: 700, backgroundColor: '#fee2e2', color: '#991b1b', padding: '2px 8px', borderRadius: '999px' }}
+                          style={{ fontSize: '0.71rem', fontWeight: 700, backgroundColor: '#fef3c7', color: '#92400e', padding: '2px 8px', borderRadius: '999px' }}
                         >
-                          Datos incompletos
+                          Faltan datos fiscales
                         </span>
                       )}
+                      <span style={{ fontSize: '0.71rem', fontWeight: 600, backgroundColor: '#e0f2fe', color: '#0369a1', padding: '2px 8px', borderRadius: '999px' }}>
+                        Continuar borrador
+                      </span>
                     </div>
 
                     {!completeness.isComplete && (
@@ -2729,6 +2790,7 @@ const Invoicing = () => {
           fiscalConfig={fiscalConfig}
           runtime={fiscalRuntime}
           onClose={closeModal}
+          onSaveCustomer={handleSaveCustomer}
           onSaveDraft={handleSaveDraft}
           onConfirmSimulation={handleConfirmSimulation}
         />

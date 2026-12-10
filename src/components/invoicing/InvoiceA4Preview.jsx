@@ -39,6 +39,7 @@ const InvoiceA4Preview = ({
   issuer,
   customer,
   accommodation,
+  accommodationAddress = '',
   calc,
   isIssued = false,
   isFiscalReal = false,
@@ -54,6 +55,9 @@ const InvoiceA4Preview = ({
   const primary = accommodation?.primaryColor || '#1a3c28';
   const softBg = accommodation?.softBg || '#f8fafc';
   const commercialName = accommodation?.commercialName || 'Alojamiento Rural La Libélula';
+  const resolvedAccommodationAddress = String(
+    accommodationAddress || accommodation?.accommodationAddress || ''
+  ).trim();
   const website = accommodation?.website || '';
   const logoPath = accommodation?.logoPath || '/Logos/Logo-Gredos.png';
   const thankYouText =
@@ -227,7 +231,21 @@ const InvoiceA4Preview = ({
             Detalle de la estancia
           </div>
           <div style={{ fontWeight: 700, fontSize: '0.93rem', color: 'var(--color-text)' }}>{commercialName}</div>
-          <div style={{ fontSize: '0.81rem', marginTop: '0.2rem', color: 'var(--color-text)' }}>
+          {resolvedAccommodationAddress && (
+            <div
+              data-testid="a4-accommodation-address"
+              style={{
+                fontSize: '0.79rem',
+                color: 'var(--color-text-muted)',
+                marginTop: '0.16rem',
+                lineHeight: 1.38,
+                whiteSpace: 'pre-line'
+              }}
+            >
+              {resolvedAccommodationAddress}
+            </div>
+          )}
+          <div style={{ fontSize: '0.81rem', marginTop: '0.24rem', color: 'var(--color-text)' }}>
             Estancia: <strong>{formatDateES(checkIn)}</strong> a <strong>{formatDateES(checkOut)}</strong> ({nights || 1} {Number(nights) === 1 ? 'noche' : 'noches'})
           </div>
           {bookingReference && (

@@ -44,6 +44,7 @@ const InvoicePrepModal = ({
   fiscalConfig = MOCK_FISCAL_CONFIG_DEFAULT,
   runtime = null,
   onClose,
+  onSaveCustomer,
   onSaveDraft,
   onConfirmSimulation
 }) => {
@@ -249,9 +250,50 @@ const InvoicePrepModal = ({
   const [isConfirming, setIsConfirming] = useState(false);
   const [showIssueConfirm, setShowIssueConfirm] = useState(false);
   const [isSavingDraft, setIsSavingDraft] = useState(false);
+  const [isSavingCustomer, setIsSavingCustomer] = useState(false);
+  const [customerSavedMsg, setCustomerSavedMsg] = useState('');
   const confirmLockRef = useRef(false);
   const saveLockRef = useRef(false);
+  const savedCustomerSnapshotRef = useRef(JSON.stringify(customer));
   const idempotencyRef = useRef({ draft: { fp: '', key: '' }, issue: { fp: '', key: '' } });
+
+  const resolvedBookingId = initialDraft?.bookingId || booking?.id || null;
+  const resolvedAccommodationAddress =
+    initialDraft?.accommodationAddress ||
+    accommodation?.accommodationAddress ||
+    '';
+  const hasUnsavedCustomerChanges =
+    !readOnlyPreview && JSON.stringify(customer) !== savedCustomerSnapshotRef.current;
+
+  const handleSafeClose = () => {
+    if (
+      hasUnsavedCustomerChanges &&
+      typeof window !== 'undefined' &&
+      !window.confirm('Tienes cambios sin guardar en los datos fiscales del cliente. ¿Seguro que quieres cerrar sin guardar?')
+    ) {
+      return;
+    }
+    onClose?.();
+  };
+
+  const handleSaveCustomerClick = async () => {
+    if (!resolvedBookingId || isSavingCustomer || isSavingDraft || isConfirming) return;
+    setIsSavingCustomer(true);
+    setValidationError('');
+    setCustomerSavedMsg('');
+    try {
+      await onSaveCustomer?.({
+        bookingId: resolvedBookingId,
+        customer: { ...customer }
+      });
+      savedCustomerSnapshotRef.current = JSON.stringify(customer);
+      setCustomerSavedMsg('Datos fiscales del cliente guardados correctamente.');
+    } catch (err) {
+      setValidationError(err?.message || 'No se pudieron guardar los datos fiscales del cliente.');
+    } finally {
+      setIsSavingCustomer(false);
+    }
+  };
 
   const resolveIdempotencyKey = (op, payload) => {
     const { createdAt: _c, updatedAt: _u, idempotencyKey: _k, ...stable } = payload;
@@ -514,6 +556,7 @@ const InvoicePrepModal = ({
       bookingReference:
         initialDraft?.bookingReference || origDoc?.bookingReference || booking?.reference || 'SIN-REF',
       houseId,
+      accommodationAddress: resolvedAccommodationAddress,
       channelId,
       checkIn: checkInVal,
       checkOut: checkOutVal,
@@ -582,6 +625,7 @@ const InvoicePrepModal = ({
       const payload = buildPayload();
       payload.idempotencyKey = resolveIdempotencyKey('draft', payload);
       await onSaveDraft?.(payload);
+      savedCustomerSnapshotRef.current = JSON.stringify(customer);
     } catch (err) {
       setValidationError(err?.message || (isProd ? 'No se pudo guardar el borrador.' : 'No se pudo guardar el borrador en STAGING.'));
     } finally {
@@ -672,7 +716,7 @@ const InvoicePrepModal = ({
         padding: '0.75rem',
         overflowY: 'auto'
       }}
-      onClick={onClose}
+      onClick={handleSafeClose}
       data-testid="invoice-prep-modal"
     >
       <div
@@ -721,7 +765,7 @@ const InvoicePrepModal = ({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleSafeClose}
             aria-label="Cerrar modal"
             style={{
               background: 'rgba(255,255,255,0.16)',
@@ -815,6 +859,28 @@ const InvoicePrepModal = ({
             </div>
           )}
 
+          {customerSavedMsg && (
+            <div
+              role="status"
+              data-testid="customer-saved-banner"
+              style={{
+                backgroundColor: '#f0fdf4',
+                border: '1.5px solid #22c55e',
+                color: '#166534',
+                padding: '0.6rem 0.9rem',
+                borderRadius: 'var(--radius-sm)',
+                fontSize: '0.82rem',
+                fontWeight: 600,
+                display: 'flex',
+                alignItems: 'center',
+                gap: '0.45rem'
+              }}
+            >
+              <CheckCircle2 size={16} style={{ flexShrink: 0 }} />
+              <span>{customerSavedMsg}</span>
+            </div>
+          )}
+
           {showPreview ? (
             <InvoiceA4Preview
               simRef={simRef}
@@ -831,6 +897,7 @@ const InvoicePrepModal = ({
               issuer={issuer}
               customer={customer}
               accommodation={accommodation}
+              accommodationAddress={resolvedAccommodationAddress}
               calc={calc}
               isIssued={Boolean(
                 readOnlyPreview &&
@@ -1703,7 +1770,7 @@ const InvoicePrepModal = ({
         >
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleSafeClose}
             style={{
               padding: '0.55rem 0.95rem',
               borderRadius: 'var(--radius-sm)',
@@ -1742,6 +1809,30 @@ const InvoicePrepModal = ({
                 </button>
               ) : (
                 <>
+                  {resolvedBookingId && onSaveCustomer && (
+                    <button
+                      type="button"
+                      onClick={handleSaveCustomerClick}
+                      disabled={isSavingCustomer || isSavingDraft || isConfirming}
+                      data-testid="save-customer-btn"
+                      style={{
+                        padding: '0.55rem 0.95rem',
+                        borderRadius: 'var(--radius-sm)',
+                        border: '1px solid var(--color-border)',
+                        backgroundColor: hasUnsavedCustomerChanges ? '#f0fdf4' : 'white',
+                        color: 'var(--color-primary)',
+                        fontWeight: 600,
+                        fontSize: '0.84rem',
+                        cursor: isSavingCustomer || isSavingDraft || isConfirming ? 'not-allowed' : 'pointer',
+                        opacity: isSavingCustomer || isSavingDraft || isConfirming ? 0.65 : 1,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '0.35rem'
+                      }}
+                    >
+                      <User size={15} /> {isSavingCustomer ? 'Guardando datos...' : 'Guardar datos del cliente'}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={handleSaveDraftClick}
