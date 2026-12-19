@@ -9,6 +9,10 @@ import {
   formatDateES,
   buildDefaultInvoiceConcept,
   calculateInvoiceAmounts,
+  calculateMixedInvoiceLines,
+  determineAutomaticTaxTreatment,
+  resolveDefaultInvoiceFormat,
+  DEFAULT_SIMPLIFIED_LIMIT_EUR,
   getBookingEconomicSummary,
   getBookingInvoicingState,
   evaluateDraftCompleteness,
@@ -253,4 +257,144 @@ test('F1-MEJ-002: Concepto autogenerado con formato español', () => {
     c,
     'Alojamiento rural de alquiler íntegro en La Libélula de Valles, del 01/05/2026 al 03/05/2026 (2 noches).'
   );
+});
+
+test('F6.3.2: Límite de factura simplificada 3.000 € y selección predeterminada automática', () => {
+  assert.equal(DEFAULT_SIMPLIFIED_LIMIT_EUR, 3000);
+  assert.equal(
+    resolveDefaultInvoiceFormat({ totalAmount: 850, simplifiedLimitEur: 3000, configuredDefault: INVOICE_FORMATS.SIMPLIFIED }),
+    INVOICE_FORMATS.SIMPLIFIED
+  );
+  assert.equal(
+    resolveDefaultInvoiceFormat({ totalAmount: 3000, simplifiedLimitEur: 3000, configuredDefault: INVOICE_FORMATS.SIMPLIFIED }),
+    INVOICE_FORMATS.SIMPLIFIED
+  );
+  assert.equal(
+    resolveDefaultInvoiceFormat({ totalAmount: 3000.01, simplifiedLimitEur: 3000, configuredDefault: INVOICE_FORMATS.SIMPLIFIED }),
+    INVOICE_FORMATS.COMPLETE
+  );
+  assert.equal(
+    resolveDefaultInvoiceFormat({ totalAmount: 850, simplifiedLimitEur: 3000, configuredDefault: INVOICE_FORMATS.COMPLETE }),
+    INVOICE_FORMATS.COMPLETE
+  );
+});
+
+test('F6.3.2: IVA automático AEAT (10 % <= 30 noches, exento > 30 noches y exento devengo < 01/12/2026)', () => {
+  const tourist = determineAutomaticTaxTreatment({ nights: 5, accrualDate: '2026-12-15' });
+  assert.equal(tourist.taxTreatment, TAX_TREATMENTS.TAXABLE);
+  assert.equal(tourist.vatRate, 10);
+
+  const exactly30 = determineAutomaticTaxTreatment({ nights: 30, accrualDate: '2026-12-15' });
+  assert.equal(exactly30.taxTreatment, TAX_TREATMENTS.TAXABLE);
+  assert.equal(exactly30.vatRate, 10);
+
+  const longStay = determineAutomaticTaxTreatment({ nights: 31, accrualDate: '2026-12-15' });
+  assert.equal(longStay.taxTreatment, TAX_TREATMENTS.EXEMPT);
+  assert.equal(longStay.vatRate, 0);
+  assert.ok(longStay.exemptionReason.includes('20.Uno.23'));
+
+  const preDecAdvance = determineAutomaticTaxTreatment({ nights: 4, accrualDate: '2026-11-20', isAdvance: true });
+  assert.equal(preDecAdvance.taxTreatment, TAX_TREATMENTS.EXEMPT);
+  assert.equal(preDecAdvance.vatRate, 0);
+  assert.equal(preDecAdvance.ruleCode, 'PRE_START_ADVANCE_EXEMPT');
+});
+
+test('F6.3.2: Factura final tras anticipo exento anterior al 01/12/2026 no grava con IVA la parte exenta', () => {
+  // Estancia total 800 €, anticipo 200 € cobrado y facturado exento antes del 01/12/2026 (base 200, IVA 0)
+  // Resto 600 € gravado al 10 % IVA incluido -> base 545.45 €, IVA 54.55 €, total 600.00 €
+  const r = calculateInvoiceAmounts({
+    amount: 800,
+    pricingMode: PRICING_MODES.VAT_INCLUDED,
+    taxTreatment: TAX_TREATMENTS.TAXABLE,
+    vatRate: 10,
+    invoiceKind: INVOICE_KINDS.FINAL,
+    previouslyInvoicedAdvance: 200,
+    previouslyInvoicedAdvanceBase: 200,
+    previouslyInvoicedAdvanceVat: 0,
+    bookingGrossTotal: 800
+  });
+  assert.equal(r.valid, true);
+  assert.equal(r.totalAmount, 600.0);
+  assert.equal(r.taxBase, 545.45);
+  assert.equal(r.vatAmount, 54.55);
+  assert.equal(r.remainingAmount, 0);
+});
+
+test('F6.3.2: Factura mixta con tramo exento (< 01/12/2026) + tramo gravado 10 % y resumen fiscal exacto', () => {
+  const mixed = calculateMixedInvoiceLines(
+    [
+      {
+        concept: 'Anticipo cobrado 15/11/2026 (exento)',
+        amount: 200,
+        taxTreatment: TAX_TREATMENTS.EXEMPT,
+        vatRate: 0,
+        exemptionReason: 'Art. 20.Uno.23 LIVA'
+      },
+      {
+        concept: 'Resto estancia diciembre 2026 (10 % IVA)',
+        amount: 600,
+        taxTreatment: TAX_TREATMENTS.TAXABLE,
+        vatRate: 10
+      }
+    ],
+    { pricingMode: PRICING_MODES.VAT_INCLUDED, bookingGrossTotal: 800 }
+  );
+  assert.equal(mixed.valid, true);
+  assert.equal(mixed.isMixed, true);
+  assert.equal(mixed.taxBase, 745.45);
+  assert.equal(mixed.vatAmount, 54.55);
+  assert.equal(mixed.totalAmount, 800.0);
+  assert.equal(mixed.taxBreakdown.length, 2);
+
+  const summary = computeFiscalSummary(
+    [
+      {
+        status: 'issued',
+        houseId: 'gredos',
+        channelId: 'web',
+        invoiceKind: INVOICE_KINDS.FULL,
+        issueDate: '2026-12-19',
+        operationDate: '2026-12-15',
+        accrualDate: '2026-12-15',
+        taxTreatment: mixed.taxTreatment,
+        vatRate: mixed.vatRate,
+        taxBase: mixed.taxBase,
+        vatAmount: mixed.vatAmount,
+        totalAmount: mixed.totalAmount,
+        taxBreakdown: mixed.taxBreakdown
+      }
+    ],
+    { year: '2026', quarter: 'Q4', dateBasis: 'accrualDate' }
+  );
+  assert.equal(summary.documentsCount, 1);
+  assert.equal(summary.exemptAmount, 200.0);
+  assert.equal(summary.taxableBase, 545.45);
+  assert.equal(summary.vatAmount, 54.55);
+  assert.equal(summary.totalAmount, 800.0);
+});
+
+test('F6.3.2: Booking/Airbnb diferencia bruto, comisión, liquidación neta y no inventa fechas de cobro', () => {
+  const s = getBookingEconomicSummary({
+    channelId: 'booking',
+    totalAmount: 1000,
+    netIncome: 820,
+    deposit: 0,
+    payments: [
+      {
+        movementType: 'payment',
+        paymentScope: 'platform_net_payout',
+        amount: 820,
+        paymentDate: '2026-12-22',
+        isReversed: false
+      }
+    ]
+  });
+  assert.equal(s.isPlatformChannel, true);
+  assert.equal(s.grossAmount, 1000);
+  assert.equal(s.channelCommission, 180);
+  assert.equal(s.commissionRatePct, 18);
+  assert.equal(s.netIncome, 820);
+  assert.equal(s.platformPayoutRecorded, 820);
+  assert.equal(s.platformPayoutDate, '2026-12-22');
+  assert.equal(s.customerPaymentDate, null);
 });

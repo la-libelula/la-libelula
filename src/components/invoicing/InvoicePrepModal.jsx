@@ -24,7 +24,10 @@ import {
   DEFAULT_SIMPLIFIED_LIMIT_EUR,
   TRANSITIONAL_VAT_START_DATE,
   calculateInvoiceAmounts,
+  calculateMixedInvoiceLines,
   calculateRectificationAmounts,
+  determineAutomaticTaxTreatment,
+  resolveDefaultInvoiceFormat,
   getBookingEconomicSummary,
   formatCurrencyES,
   formatDateES,
@@ -88,7 +91,24 @@ const InvoicePrepModal = ({
         : INVOICE_KINDS.FULL;
 
   const [showPreview, setShowPreview] = useState(Boolean(readOnlyPreview));
-  const [showIssuerEdit, setShowIssuerEdit] = useState(false);
+  const [showAdvancedOptions, setShowAdvancedOptions] = useState(false);
+
+  const checkInVal = initialDraft?.checkIn || origDoc?.checkIn || booking?.checkIn || '';
+  const checkOutVal = initialDraft?.checkOut || origDoc?.checkOut || booking?.checkOut || '';
+  const nightsVal = initialDraft?.nights || origDoc?.nights || booking?.nights || 1;
+  const billingStartDate = fiscalConfig?.defaults?.billingStartDate || TRANSITIONAL_VAT_START_DATE;
+
+  const simplifiedLimitEur =
+    Number(fiscalConfig?.defaults?.simplifiedLimitEur) === 400
+      ? 400
+      : DEFAULT_SIMPLIFIED_LIMIT_EUR;
+
+  const initialGrossAmount =
+    initialDraft?.amountInput !== undefined
+      ? Number(initialDraft.amountInput)
+      : initialDraft?.totalAmount !== undefined
+        ? Number(initialDraft.totalAmount)
+        : Number(booking?.totalAmount || 0);
 
   const [invoiceKind, setInvoiceKind] = useState(defaultKind);
   const [rectificationMode, setRectificationMode] = useState(
@@ -101,10 +121,15 @@ const InvoicePrepModal = ({
     initialDraft?.rectificationReason || ''
   );
   const [invoiceFormat, setInvoiceFormat] = useState(
-    initialDraft?.invoiceFormat ||
-      origDoc?.invoiceFormat ||
-      fiscalConfig?.defaults?.invoiceFormat ||
-      INVOICE_FORMATS.COMPLETE
+    () =>
+      initialDraft?.invoiceFormat ||
+      resolveDefaultInvoiceFormat({
+        totalAmount: initialGrossAmount,
+        simplifiedLimitEur,
+        configuredDefault: fiscalConfig?.defaults?.invoiceFormat || INVOICE_FORMATS.SIMPLIFIED,
+        isRectifying,
+        origFormat: origDoc?.invoiceFormat || null
+      })
   );
   const [pricingMode, setPricingMode] = useState(
     initialDraft?.pricingMode ||
@@ -112,6 +137,14 @@ const InvoicePrepModal = ({
       fiscalConfig?.defaults?.pricingMode ||
       PRICING_MODES.VAT_INCLUDED
   );
+
+  const autoTaxRuleInitial = determineAutomaticTaxTreatment({
+    nights: nightsVal,
+    accrualDate: initialDraft?.accrualDate || initialDraft?.operationDate || checkInVal || todayISO,
+    billingStartDate,
+    isAdvance: defaultKind === INVOICE_KINDS.ADVANCE
+  });
+
   const [taxOption, setTaxOption] = useState(() => {
     const src = initialDraft || origDoc;
     if (src?.taxTreatment === TAX_TREATMENTS.EXEMPT) return 'exempt';
@@ -119,10 +152,27 @@ const InvoicePrepModal = ({
     if (src?.taxTreatment === TAX_TREATMENTS.TAXABLE_ZERO) return '0';
     if (src?.vatRate === 21) return '21';
     if (src?.vatRate === 10) return '10';
-    return fiscalConfig?.defaults?.taxOption || '10';
+    return autoTaxRuleInitial.taxOption;
   });
-  const [exemptionReason, setExemptionReason] = useState(
-    initialDraft?.exemptionReason || origDoc?.exemptionReason || ''
+  const [taxManuallyOverridden, setTaxManuallyOverridden] = useState(Boolean(initialDraft?.taxOverrideReason));
+  const [taxOverrideReason, setTaxOverrideReason] = useState(initialDraft?.taxOverrideReason || '');
+  const [exemptionReason, setExemptionReason] = useState(() => {
+    if (initialDraft?.exemptionReason) return initialDraft.exemptionReason;
+    if (origDoc?.exemptionReason) return origDoc.exemptionReason;
+    return autoTaxRuleInitial.exemptionReason || '';
+  });
+
+  const [mixedLines, setMixedLines] = useState(() =>
+    Array.isArray(initialDraft?.mixedLines) && initialDraft.mixedLines.length > 1
+      ? initialDraft.mixedLines.map((l) => ({
+          concept: l.concept || '',
+          amount: String(l.totalAmount ?? l.taxBase ?? ''),
+          taxTreatment: l.taxTreatment || TAX_TREATMENTS.TAXABLE,
+          vatRate: Number(l.vatRate ?? 10),
+          exemptionReason: l.exemptionReason || '',
+          accrualDate: l.accrualDate || ''
+        }))
+      : null
   );
 
   const [amountInput, setAmountInput] = useState(() => {
@@ -166,17 +216,22 @@ const InvoicePrepModal = ({
     [initialDraft, booking]
   );
 
-  const checkInVal = initialDraft?.checkIn || origDoc?.checkIn || booking?.checkIn || '';
-  const checkOutVal = initialDraft?.checkOut || origDoc?.checkOut || booking?.checkOut || '';
-  const nightsVal = initialDraft?.nights || origDoc?.nights || booking?.nights || 1;
-
-  // F1-MEJ-002: Proponer fecha actual de emisión y mantener separada la fecha de operación
+  // Fechas diferenciadas (expedición real, operación, devengo, cobro cliente sin inventar, liquidación plataforma)
   const [issueDate, setIssueDate] = useState(initialDraft?.issueDate || todayISO);
   const [operationDate, setOperationDate] = useState(
     initialDraft?.operationDate || origDoc?.operationDate || checkInVal || todayISO
   );
-  const [paymentDate, setPaymentDate] = useState(
-    initialDraft?.paymentDate || origDoc?.paymentDate || checkInVal || todayISO
+  const [accrualDate, setAccrualDate] = useState(
+    initialDraft?.accrualDate || initialDraft?.operationDate || origDoc?.accrualDate || checkInVal || todayISO
+  );
+  const [customerPaymentDate, setCustomerPaymentDate] = useState(
+    initialDraft?.customerPaymentDate ||
+      initialDraft?.paymentDate ||
+      booking?.customerPaymentDate ||
+      ''
+  );
+  const [platformPayoutDate, setPlatformPayoutDate] = useState(
+    initialDraft?.platformPayoutDate || booking?.platformPayoutDate || ''
   );
 
   const [conceptEdited, setConceptEdited] = useState(Boolean(initialDraft?.concept));
@@ -326,14 +381,42 @@ const InvoicePrepModal = ({
           : TAX_TREATMENTS.TAXABLE;
   const vatRate = taxOption === '21' ? 21 : taxOption === '10' ? 10 : 0;
 
-  const simplifiedLimitEur =
-    Number(fiscalConfig?.defaults?.simplifiedLimitEur) === 3000
-      ? 3000
-      : DEFAULT_SIMPLIFIED_LIMIT_EUR;
+  const currentAutoTaxRule = useMemo(
+    () =>
+      determineAutomaticTaxTreatment({
+        nights: nightsVal,
+        accrualDate: accrualDate || operationDate || checkInVal || todayISO,
+        billingStartDate,
+        isAdvance: invoiceKind === INVOICE_KINDS.ADVANCE
+      }),
+    [nightsVal, accrualDate, operationDate, checkInVal, todayISO, billingStartDate, invoiceKind]
+  );
+
+  const preStartUninvoicedPayments = useMemo(
+    () =>
+      (booking?.payments || []).filter(
+        (p) =>
+          p.movementType === 'payment' &&
+          p.paymentScope === 'gross_customer' &&
+          !p.isReversed &&
+          !p.invoicedDocumentId &&
+          p.paymentDate &&
+          p.paymentDate < billingStartDate
+      ),
+    [booking, billingStartDate]
+  );
+
+  const preStartUninvoicedTotal = useMemo(
+    () =>
+      Number(
+        preStartUninvoicedPayments.reduce((acc, p) => acc + (Number(p.amount) || 0), 0).toFixed(2)
+      ),
+    [preStartUninvoicedPayments]
+  );
 
   const hasTransitionalPreDecPayment = useMemo(() => {
-    if (!checkInVal || checkInVal < TRANSITIONAL_VAT_START_DATE) return false;
-    if (invoiceKind === INVOICE_KINDS.ADVANCE && paymentDate && paymentDate < TRANSITIONAL_VAT_START_DATE) {
+    if (!checkInVal || checkInVal < billingStartDate) return false;
+    if (invoiceKind === INVOICE_KINDS.ADVANCE && customerPaymentDate && customerPaymentDate < billingStartDate) {
       return true;
     }
     return (booking?.payments || []).some(
@@ -341,9 +424,42 @@ const InvoicePrepModal = ({
         p.movementType === 'payment' &&
         !p.isReversed &&
         p.paymentDate &&
-        p.paymentDate < TRANSITIONAL_VAT_START_DATE
+        p.paymentDate < billingStartDate
     );
-  }, [booking, checkInVal, invoiceKind, paymentDate]);
+  }, [booking, checkInVal, invoiceKind, customerPaymentDate, billingStartDate]);
+
+  const useMixedLines = !isRectifying && Array.isArray(mixedLines) && mixedLines.length > 1;
+
+  const activateMixedPreStartSplit = () => {
+    const grossTotal = Number(String(amountInput).replace(',', '.')) || Number(booking?.totalAmount || 0);
+    const exemptPart = Math.min(grossTotal, preStartUninvoicedTotal > 0 ? preStartUninvoicedTotal : 0);
+    const taxablePart = Math.max(0, Number((grossTotal - exemptPart).toFixed(2)));
+    const firstPreDate = preStartUninvoicedPayments[0]?.paymentDate || '';
+    const linesToSet = [];
+    if (exemptPart > 0) {
+      linesToSet.push({
+        concept: `Parte de estancia correspondiente a anticipo cobrado el ${formatDateES(firstPreDate)} (anterior al ${formatDateES(billingStartDate)})`,
+        amount: String(exemptPart),
+        taxTreatment: TAX_TREATMENTS.EXEMPT,
+        vatRate: 0,
+        exemptionReason: `Anticipo efectivamente cobrado antes del ${formatDateES(billingStartDate)} en operación anteriormente exenta (art. 75.Dos y art. 20.Uno.23.º LIVA).`,
+        accrualDate: firstPreDate
+      });
+    }
+    if (taxablePart > 0) {
+      linesToSet.push({
+        concept: `Resto de estancia en ${accommodation.commercialName} del ${formatDateES(checkInVal)} al ${formatDateES(checkOutVal)} (${nightsVal} ${Number(nightsVal) === 1 ? 'noche' : 'noches'})`,
+        amount: String(taxablePart),
+        taxTreatment: TAX_TREATMENTS.TAXABLE,
+        vatRate: 10,
+        exemptionReason: '',
+        accrualDate: checkInVal || operationDate
+      });
+    }
+    if (linesToSet.length >= 2) {
+      setMixedLines(linesToSet);
+    }
+  };
 
   const calc = useMemo(() => {
     if (isRectifying) {
@@ -376,6 +492,13 @@ const InvoicePrepModal = ({
         currentEffectiveTotal: effTotal
       });
     }
+    if (useMixedLines) {
+      return calculateMixedInvoiceLines(mixedLines, {
+        pricingMode,
+        bookingGrossTotal: booking?.totalAmount ?? initialDraft?.totalAmount ?? null,
+        previouslyInvoicedAdvance
+      });
+    }
     return calculateInvoiceAmounts({
       amount: amountInput,
       pricingMode,
@@ -402,6 +525,8 @@ const InvoicePrepModal = ({
     readOnlyPreview,
     rectificationType,
     rectificationMode,
+    useMixedLines,
+    mixedLines,
     amountInput,
     pricingMode,
     taxTreatment,
@@ -495,11 +620,15 @@ const InvoicePrepModal = ({
     }
     if (strictForSim && invoiceFormat === INVOICE_FORMATS.COMPLETE) {
       if (!customer.taxId.trim()) {
-        errors.customerTaxId = 'Obligatorio en factura completa (usa un NIF/NIE/CIF ficticio).';
+        errors.customerTaxId = isProd
+          ? 'Obligatorio en factura completa.'
+          : 'Obligatorio en factura completa (usa un NIF/NIE/CIF ficticio).';
         missingLabels.push('NIF / NIE / CIF');
       }
       if (!customer.address.trim()) {
-        errors.customerAddress = 'Obligatorio en factura completa (usa un domicilio ficticio).';
+        errors.customerAddress = isProd
+          ? 'Obligatorio en factura completa.'
+          : 'Obligatorio en factura completa (usa un domicilio ficticio).';
         missingLabels.push('Domicilio');
       }
     }
@@ -599,7 +728,7 @@ const InvoicePrepModal = ({
           nights: nightsVal,
           invoiceKind
         }),
-      amountInput: Number(String(amountInput).replace(',', '.')) || 0,
+      amountInput: useMixedLines ? calc.totalAmount : Number(String(amountInput).replace(',', '.')) || 0,
       previouslyInvoicedAdvance: calc.previouslyInvoicedAdvance,
       taxBase: calc.taxBase,
       vatAmount: calc.vatAmount,
@@ -607,7 +736,12 @@ const InvoicePrepModal = ({
       remainingAmount: calc.remainingAmount,
       issueDate,
       operationDate,
-      paymentDate,
+      accrualDate,
+      paymentDate: customerPaymentDate || null,
+      customerPaymentDate: customerPaymentDate || null,
+      platformPayoutDate: platformPayoutDate || null,
+      taxOverrideReason: taxManuallyOverridden ? taxOverrideReason.trim() : '',
+      ...(useMixedLines ? { mixedLines: calc.lines, taxBreakdown: calc.taxBreakdown } : {}),
       createdAt: initialDraft?.createdAt || nowISO,
       updatedAt: nowISO,
       customer: { ...customer },
@@ -888,7 +1022,7 @@ const InvoicePrepModal = ({
               invoiceFormat={invoiceFormat}
               issueDate={issueDate}
               operationDate={operationDate}
-              bookingReference={initialDraft?.bookingReference || booking?.reference || ''}
+              accrualDate={accrualDate}
               checkIn={checkInVal}
               checkOut={checkOutVal}
               nights={nightsVal}
@@ -1009,13 +1143,44 @@ const InvoicePrepModal = ({
                         {formatCurrencyES(booking.totalCollected || 0)}
                       </strong>
                     </div>
-                    {econSummary.channelCommission > 0 && (
-                      <div>
-                        <span style={{ color: 'var(--color-text-muted)' }}>Comisión canal (interno):</span>{' '}
-                        <strong className="inv-money">{formatCurrencyES(econSummary.channelCommission)}</strong>
-                      </div>
-                    )}
                   </div>
+                  {econSummary.isPlatformChannel && (
+                    <div
+                      data-testid="platform-economic-breakdown"
+                      style={{
+                        marginTop: '0.55rem',
+                        padding: '0.5rem 0.7rem',
+                        borderRadius: 'var(--radius-sm)',
+                        backgroundColor: 'white',
+                        border: '1px solid var(--color-border)',
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+                        gap: '0.5rem',
+                        fontSize: '0.78rem'
+                      }}
+                    >
+                      <div>
+                        <span style={{ color: 'var(--color-text-muted)' }}>Bruto alojamiento (factura):</span>{' '}
+                        <strong className="inv-money">{formatCurrencyES(econSummary.grossAmount)}</strong>
+                      </div>
+                      <div>
+                        <span style={{ color: 'var(--color-text-muted)' }}>Comisión {channelObj.name} (interno):</span>{' '}
+                        <strong className="inv-money" style={{ color: '#9a3412' }}>
+                          {formatCurrencyES(econSummary.channelCommission)}
+                          {econSummary.commissionRatePct > 0 ? ` (${econSummary.commissionRatePct}%)` : ''}
+                        </strong>
+                      </div>
+                      <div>
+                        <span style={{ color: 'var(--color-text-muted)' }}>Liquidación neta:</span>{' '}
+                        <strong className="inv-money" style={{ color: '#0369a1' }}>
+                          {formatCurrencyES(econSummary.netIncome)}
+                        </strong>
+                        {econSummary.platformPayoutDate && (
+                          <span style={{ color: 'var(--color-text-muted)' }}> ({formatDateES(econSummary.platformPayoutDate)})</span>
+                        )}
+                      </div>
+                    </div>
+                  )}
                   {Number(booking.totalAmount || 0) <= 0 && (
                     <div
                       data-testid="zero-amount-booking-notice"
@@ -1040,14 +1205,14 @@ const InvoicePrepModal = ({
                         marginTop: '0.55rem',
                         padding: '0.5rem 0.7rem',
                         borderRadius: 'var(--radius-sm)',
-                        backgroundColor: '#fffbeb',
-                        border: '1px solid #fcd34d',
-                        color: '#92400e',
+                        backgroundColor: '#eff6ff',
+                        border: '1px solid #93c5fd',
+                        color: '#1e40af',
                         fontSize: '0.78rem',
                         fontWeight: 600
                       }}
                     >
-                      Estancia superior a 30 noches ({nightsVal} noches): revisa con gestoría si corresponde exención de IVA conforme al RD-ley 29/2026. No se aplica exención automáticamente.
+                      Estancia superior a 30 noches ({nightsVal} noches): se aplica automáticamente la exención de IVA (art. 20.Uno.23.º LIVA, sin servicios hoteleros). Puedes revisarlo manualmente si corresponde otro tratamiento.
                     </div>
                   )}
                   {hasTransitionalPreDecPayment && (
@@ -1057,14 +1222,40 @@ const InvoicePrepModal = ({
                         marginTop: '0.55rem',
                         padding: '0.55rem 0.75rem',
                         borderRadius: 'var(--radius-sm)',
-                        backgroundColor: '#fef2f2',
-                        border: '1px solid #fca5a5',
-                        color: '#991b1b',
+                        backgroundColor: '#fffbeb',
+                        border: '1px solid #f59e0b',
+                        color: '#92400e',
                         fontSize: '0.78rem',
-                        fontWeight: 600
+                        fontWeight: 600,
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: '0.5rem'
                       }}
                     >
-                      Aviso de régimen transitorio (RD-ley 29/2026): esta reserva tiene cobros anteriores al 01/12/2026 para una estancia posterior. Revisa el tratamiento fiscal con la gestoría antes de aplicar el 10 % de IVA a cobros previos a esa fecha.
+                      <span>
+                        Régimen transitorio AEAT (17/12/2026): esta reserva tiene cobros anteriores al {formatDateES(billingStartDate)} que conservan la exención de IVA (devengo en fecha de cobro); el resto tributa al 10 %.
+                      </span>
+                      {!isRectifying && invoiceKind !== INVOICE_KINDS.ADVANCE && preStartUninvoicedTotal > 0 && !useMixedLines && (
+                        <button
+                          type="button"
+                          onClick={activateMixedPreStartSplit}
+                          data-testid="activate-mixed-tax-btn"
+                          style={{
+                            padding: '0.35rem 0.68rem',
+                            borderRadius: 'var(--radius-sm)',
+                            border: 'none',
+                            backgroundColor: headerBg,
+                            color: 'white',
+                            fontWeight: 700,
+                            fontSize: '0.75rem',
+                            cursor: 'pointer'
+                          }}
+                        >
+                          Aplicar desglose mixto ({formatCurrencyES(preStartUninvoicedTotal)} exento + resto 10 %)
+                        </button>
+                      )}
                     </div>
                   )}
                   {hasConfirmedAdvances && (
@@ -1186,13 +1377,27 @@ const InvoicePrepModal = ({
                         const nextKind = e.target.value;
                         setInvoiceKind(nextKind);
                         if (nextKind === INVOICE_KINDS.ADVANCE) {
+                          setMixedLines(null);
                           if (eligibleAdvancePayments.length === 1) {
                             const p = eligibleAdvancePayments[0];
                             setSourcePaymentId(p.id);
                             setAmountInput(String(p.amount));
-                            const effPayDate = p.paymentDate || todayISO;
-                            setPaymentDate(effPayDate);
-                            setOperationDate(effPayDate);
+                            const effPayDate = p.paymentDate || '';
+                            setCustomerPaymentDate(effPayDate);
+                            if (effPayDate) {
+                              setOperationDate(effPayDate);
+                              setAccrualDate(effPayDate);
+                              if (!taxManuallyOverridden) {
+                                const autoAdv = determineAutomaticTaxTreatment({
+                                  nights: nightsVal,
+                                  accrualDate: effPayDate,
+                                  billingStartDate,
+                                  isAdvance: true
+                                });
+                                setTaxOption(autoAdv.taxOption);
+                                setExemptionReason(autoAdv.exemptionReason || '');
+                              }
+                            }
                           } else {
                             setSourcePaymentId('');
                             setAmountInput('');
@@ -1201,7 +1406,19 @@ const InvoicePrepModal = ({
                         } else if (booking?.totalAmount !== undefined) {
                           setSourcePaymentId('');
                           setAmountInput(String(booking.totalAmount));
-                          setOperationDate(checkInVal || todayISO);
+                          const stayOpDate = checkInVal || todayISO;
+                          setOperationDate(stayOpDate);
+                          setAccrualDate(stayOpDate);
+                          if (!taxManuallyOverridden) {
+                            const autoStay = determineAutomaticTaxTreatment({
+                              nights: nightsVal,
+                              accrualDate: stayOpDate,
+                              billingStartDate,
+                              isAdvance: false
+                            });
+                            setTaxOption(autoStay.taxOption);
+                            setExemptionReason(autoStay.exemptionReason || '');
+                          }
                         }
                         if (!conceptEdited) {
                           setConcept(
@@ -1248,21 +1465,8 @@ const InvoicePrepModal = ({
                       }}
                       style={inputStyle}
                     >
-                      <option value={INVOICE_FORMATS.COMPLETE}>Completa</option>
-                      <option value={INVOICE_FORMATS.SIMPLIFIED}>Simplificada</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label style={labelStyle} htmlFor="inv-pricing-mode">Criterio de importe</label>
-                    <select
-                      id="inv-pricing-mode"
-                      value={pricingMode}
-                      onChange={(e) => setPricingMode(e.target.value)}
-                      style={inputStyle}
-                    >
-                      <option value={PRICING_MODES.VAT_INCLUDED}>IVA incluido en el precio</option>
-                      <option value={PRICING_MODES.VAT_EXCLUDED}>IVA añadido al precio (+ IVA)</option>
+                      <option value={INVOICE_FORMATS.SIMPLIFIED}>Simplificada (hasta {formatCurrencyES(simplifiedLimitEur)})</option>
+                      <option value={INVOICE_FORMATS.COMPLETE}>Completa (con NIF y domicilio)</option>
                     </select>
                   </div>
 
@@ -1271,8 +1475,18 @@ const InvoicePrepModal = ({
                     <select
                       id="inv-tax-option"
                       value={taxOption}
-                      onChange={(e) => setTaxOption(e.target.value)}
-                      style={inputStyle}
+                      disabled={useMixedLines}
+                      onChange={(e) => {
+                        const nextTax = e.target.value;
+                        setTaxOption(nextTax);
+                        const isOverriding = nextTax !== currentAutoTaxRule.taxOption;
+                        setTaxManuallyOverridden(isOverriding);
+                        if (!isOverriding) {
+                          setTaxOverrideReason('');
+                          setExemptionReason(currentAutoTaxRule.exemptionReason || '');
+                        }
+                      }}
+                      style={useMixedLines ? getFieldStyle('tax', true) : inputStyle}
                     >
                       <option value="10">Gravada — IVA 10 %</option>
                       <option value="21">Gravada — IVA 21 %</option>
@@ -1282,6 +1496,144 @@ const InvoicePrepModal = ({
                     </select>
                   </div>
                 </div>
+
+                {/* Indicador de regla automática de IVA y revisión manual justificada */}
+                {!isRectifying && !useMixedLines && (
+                  <div style={{ fontSize: '0.74rem', color: 'var(--color-text-muted)', marginBottom: '0.65rem', display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '0.45rem' }}>
+                    <span>
+                      Regla automática AEAT: <strong style={{ color: 'var(--color-text)' }}>{currentAutoTaxRule.ruleLabel}</strong>
+                    </span>
+                    {taxManuallyOverridden && (
+                      <span style={{ color: '#9a3412', fontWeight: 700 }}>
+                        Revisión manual activa
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {!isRectifying && !useMixedLines && taxManuallyOverridden && (
+                  <div style={{ marginBottom: '0.75rem' }}>
+                    <label style={labelStyle} htmlFor="inv-tax-override-reason">
+                      Motivo de revisión manual del IVA (recomendado para trazabilidad)
+                    </label>
+                    <input
+                      id="inv-tax-override-reason"
+                      type="text"
+                      value={taxOverrideReason}
+                      placeholder="Ej.: Servicios hoteleros adicionales prestados / Criterio expreso de gestoría"
+                      onChange={(e) => setTaxOverrideReason(e.target.value)}
+                      style={inputStyle}
+                    />
+                  </div>
+                )}
+
+                {/* Editor de factura mixta (distintos tratamientos fiscales en una misma factura) */}
+                {useMixedLines && (
+                  <div
+                    data-testid="mixed-tax-lines-editor"
+                    style={{
+                      backgroundColor: '#f8fafc',
+                      border: '1px solid var(--color-border)',
+                      borderRadius: 'var(--radius-sm)',
+                      padding: '0.75rem 0.85rem',
+                      marginBottom: '0.75rem',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '0.55rem'
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.4rem' }}>
+                      <strong style={{ fontSize: '0.8rem', color: headerBg }}>
+                        Desglose mixto por tramo fiscal ({mixedLines.length} líneas)
+                      </strong>
+                      <button
+                        type="button"
+                        onClick={() => setMixedLines(null)}
+                        style={{
+                          padding: '0.25rem 0.55rem',
+                          borderRadius: '6px',
+                          border: '1px solid var(--color-border)',
+                          backgroundColor: 'white',
+                          color: 'var(--color-text-muted)',
+                          fontSize: '0.73rem',
+                          fontWeight: 600,
+                          cursor: 'pointer'
+                        }}
+                      >
+                        Volver a factura de una sola línea
+                      </button>
+                    </div>
+                    {mixedLines.map((ln, idx) => (
+                      <div
+                        key={idx}
+                        style={{
+                          backgroundColor: 'white',
+                          border: '1px solid var(--color-border)',
+                          borderRadius: '6px',
+                          padding: '0.55rem 0.65rem',
+                          display: 'grid',
+                          gridTemplateColumns: '2fr 1fr 1fr',
+                          gap: '0.5rem',
+                          alignItems: 'end'
+                        }}
+                      >
+                        <div>
+                          <label style={labelStyle}>Concepto línea {idx + 1}</label>
+                          <input
+                            type="text"
+                            value={ln.concept}
+                            onChange={(e) =>
+                              setMixedLines((prev) =>
+                                prev.map((item, i) => (i === idx ? { ...item, concept: e.target.value } : item))
+                              )
+                            }
+                            style={inputStyle}
+                          />
+                        </div>
+                        <div>
+                          <label style={labelStyle}>Régimen IVA</label>
+                          <select
+                            value={ln.taxTreatment === TAX_TREATMENTS.EXEMPT ? 'exempt' : String(ln.vatRate)}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              setMixedLines((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx
+                                    ? {
+                                        ...item,
+                                        taxTreatment: v === 'exempt' ? TAX_TREATMENTS.EXEMPT : TAX_TREATMENTS.TAXABLE,
+                                        vatRate: v === 'exempt' ? 0 : Number(v)
+                                      }
+                                    : item
+                                )
+                              );
+                            }}
+                            style={inputStyle}
+                          >
+                            <option value="exempt">Exenta (0 %)</option>
+                            <option value="10">Gravada 10 %</option>
+                            <option value="21">Gravada 21 %</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label style={labelStyle}>Importe (€)</label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0.01"
+                            value={ln.amount}
+                            onChange={(e) =>
+                              setMixedLines((prev) =>
+                                prev.map((item, i) => (i === idx ? { ...item, amount: e.target.value } : item))
+                              )
+                            }
+                            style={inputStyle}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
 
                 {/* Aviso de límite de factura simplificada (art. 4 RD 1619/2012) */}
                 {!isRectifying &&
@@ -1359,9 +1711,22 @@ const InvoicePrepModal = ({
                             const matched = eligibleAdvancePayments.find((p) => p.id === nextId);
                             if (matched) {
                               setAmountInput(String(matched.amount));
-                              const effPayDate = matched.paymentDate || todayISO;
-                              setPaymentDate(effPayDate);
-                              setOperationDate(effPayDate);
+                              const effPayDate = matched.paymentDate || '';
+                              setCustomerPaymentDate(effPayDate);
+                              if (effPayDate) {
+                                setOperationDate(effPayDate);
+                                setAccrualDate(effPayDate);
+                                if (!taxManuallyOverridden) {
+                                  const autoAdv = determineAutomaticTaxTreatment({
+                                    nights: nightsVal,
+                                    accrualDate: effPayDate,
+                                    billingStartDate,
+                                    isAdvance: true
+                                  });
+                                  setTaxOption(autoAdv.taxOption);
+                                  setExemptionReason(autoAdv.exemptionReason || '');
+                                }
+                              }
                             } else {
                               setAmountInput('');
                             }
@@ -1494,7 +1859,7 @@ const InvoicePrepModal = ({
                   </div>
 
                   <div>
-                    <label style={labelStyle} htmlFor="inv-issue-date">Fecha de emisión</label>
+                    <label style={labelStyle} htmlFor="inv-issue-date">Fecha de expedición (real)</label>
                     <input
                       id="inv-issue-date"
                       type="date"
@@ -1516,6 +1881,30 @@ const InvoicePrepModal = ({
                   <div>
                     <label style={labelStyle} htmlFor="inv-op-date">Fecha de operación</label>
                     <input id="inv-op-date" type="date" value={operationDate} onChange={(e) => setOperationDate(e.target.value)} style={inputStyle} />
+                  </div>
+
+                  <div>
+                    <label style={labelStyle} htmlFor="inv-accrual-date">Fecha de devengo</label>
+                    <input
+                      id="inv-accrual-date"
+                      type="date"
+                      value={accrualDate}
+                      onChange={(e) => {
+                        const nextAcc = e.target.value;
+                        setAccrualDate(nextAcc);
+                        if (!taxManuallyOverridden && !useMixedLines) {
+                          const autoT = determineAutomaticTaxTreatment({
+                            nights: nightsVal,
+                            accrualDate: nextAcc,
+                            billingStartDate,
+                            isAdvance: invoiceKind === INVOICE_KINDS.ADVANCE
+                          });
+                          setTaxOption(autoT.taxOption);
+                          setExemptionReason(autoT.exemptionReason || '');
+                        }
+                      }}
+                      style={inputStyle}
+                    />
                   </div>
                 </div>
 
@@ -1617,8 +2006,15 @@ const InvoicePrepModal = ({
 
               {/* 3. Datos fiscales del receptor */}
               <div style={{ border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)', padding: '0.95rem' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontWeight: 700, fontSize: '0.88rem', color: headerBg, marginBottom: '0.75rem' }}>
-                  <User size={16} /> Datos fiscales del cliente (ficticios)
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.45rem', marginBottom: '0.75rem' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontWeight: 700, fontSize: '0.88rem', color: headerBg }}>
+                    <User size={16} /> {isProd ? 'Datos fiscales del cliente' : 'Datos fiscales del cliente (ficticios)'}
+                  </div>
+                  {invoiceFormat === INVOICE_FORMATS.SIMPLIFIED && (
+                    <span style={{ fontSize: '0.72rem', fontWeight: 600, backgroundColor: '#f0fdf4', color: '#166534', padding: '2px 8px', borderRadius: '999px' }}>
+                      Opcionales en factura simplificada
+                    </span>
+                  )}
                 </div>
 
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(195px, 1fr))', gap: '0.7rem' }}>
@@ -1705,11 +2101,12 @@ const InvoicePrepModal = ({
                 </div>
               </div>
 
-              {/* 4. Datos fiscales del emisor (plegable) */}
+              {/* 4. Opciones fiscales avanzadas (plegable para simplificar el flujo habitual) */}
               <div style={{ border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)', padding: '0.8rem 0.95rem' }}>
                 <button
                   type="button"
-                  onClick={() => setShowIssuerEdit((v) => !v)}
+                  onClick={() => setShowAdvancedOptions((v) => !v)}
+                  data-testid="toggle-advanced-options-btn"
                   style={{
                     background: 'none',
                     border: 'none',
@@ -1721,20 +2118,50 @@ const InvoicePrepModal = ({
                     cursor: 'pointer',
                     color: headerBg,
                     fontWeight: 700,
-                    fontSize: '0.86rem'
+                    fontSize: '0.85rem'
                   }}
                 >
                   <span style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-                    <Building2 size={16} /> Datos del emisor ({issuer.name})
+                    <Building2 size={16} /> Opciones avanzadas (criterio IVA, fechas de cobro/liquidación y emisor)
                   </span>
                   <span style={{ fontSize: '0.76rem', color: 'var(--color-text-muted)' }}>
-                    {showIssuerEdit ? 'Ocultar' : 'Editar para esta factura'}
+                    {showAdvancedOptions ? 'Ocultar' : 'Mostrar'}
                   </span>
                 </button>
-                {showIssuerEdit && (
+                {showAdvancedOptions && (
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(195px, 1fr))', gap: '0.7rem', marginTop: '0.8rem' }}>
                     <div>
-                      <label style={labelStyle}>Titular / Razón social</label>
+                      <label style={labelStyle} htmlFor="inv-pricing-mode">Criterio de importe</label>
+                      <select
+                        id="inv-pricing-mode"
+                        value={pricingMode}
+                        onChange={(e) => setPricingMode(e.target.value)}
+                        style={inputStyle}
+                      >
+                        <option value={PRICING_MODES.VAT_INCLUDED}>IVA incluido en el precio</option>
+                        <option value={PRICING_MODES.VAT_EXCLUDED}>IVA añadido al precio (+ IVA)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label style={labelStyle}>Fecha real de cobro del cliente</label>
+                      <input
+                        type="date"
+                        value={customerPaymentDate}
+                        onChange={(e) => setCustomerPaymentDate(e.target.value)}
+                        style={inputStyle}
+                      />
+                    </div>
+                    <div>
+                      <label style={labelStyle}>Fecha de liquidación bancaria de plataforma</label>
+                      <input
+                        type="date"
+                        value={platformPayoutDate}
+                        onChange={(e) => setPlatformPayoutDate(e.target.value)}
+                        style={inputStyle}
+                      />
+                    </div>
+                    <div>
+                      <label style={labelStyle}>Titular / Razón social emisor</label>
                       <input type="text" value={issuer.name} onChange={(e) => setIssuer((p) => ({ ...p, name: e.target.value }))} style={inputStyle} />
                     </div>
                     <div>
@@ -1742,12 +2169,8 @@ const InvoicePrepModal = ({
                       <input type="text" value={issuer.taxId} onChange={(e) => setIssuer((p) => ({ ...p, taxId: e.target.value }))} style={inputStyle} />
                     </div>
                     <div>
-                      <label style={labelStyle}>Domicilio fiscal</label>
+                      <label style={labelStyle}>Domicilio fiscal emisor</label>
                       <input type="text" value={issuer.address} onChange={(e) => setIssuer((p) => ({ ...p, address: e.target.value }))} style={inputStyle} />
-                    </div>
-                    <div>
-                      <label style={labelStyle}>Fecha de cobro (anticipo/pago)</label>
-                      <input type="date" value={paymentDate} onChange={(e) => setPaymentDate(e.target.value)} style={inputStyle} />
                     </div>
                   </div>
                 )}

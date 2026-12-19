@@ -357,9 +357,9 @@ const FiscalConfigModal = ({ isOpen, config, runtime, onSave, onClose }) => {
               </div>
               <div>
                 <label style={labelStyle}>Formato predeterminado</label>
-                <select value={draftConfig.defaults.invoiceFormat} onChange={(e) => updateDefaults('invoiceFormat', e.target.value)} style={inputStyle}>
+                <select value={draftConfig.defaults.invoiceFormat || INVOICE_FORMATS.SIMPLIFIED} onChange={(e) => updateDefaults('invoiceFormat', e.target.value)} style={inputStyle}>
+                  <option value={INVOICE_FORMATS.SIMPLIFIED}>Factura simplificada (recomendada hasta 3.000 €)</option>
                   <option value={INVOICE_FORMATS.COMPLETE}>Factura completa</option>
-                  <option value={INVOICE_FORMATS.SIMPLIFIED}>Factura simplificada</option>
                 </select>
               </div>
               <div>
@@ -381,12 +381,12 @@ const FiscalConfigModal = ({ isOpen, config, runtime, onSave, onClose }) => {
               <div>
                 <label style={labelStyle}>Límite factura simplificada</label>
                 <select
-                  value={String(draftConfig.defaults.simplifiedLimitEur || 400)}
+                  value={String(draftConfig.defaults.simplifiedLimitEur || 3000)}
                   onChange={(e) => updateDefaults('simplifiedLimitEur', Number(e.target.value))}
                   style={inputStyle}
                 >
-                  <option value="400">400 € (límite legal general provisional)</option>
-                  <option value="3000">3.000 € (solo si aplica autorización / art. 4.2)</option>
+                  <option value="3000">3.000 € IVA incluido (criterio vigente AEAT 17/12/2026)</option>
+                  <option value="400">400 € IVA incluido (límite general reducido)</option>
                 </select>
               </div>
               <div>
@@ -402,8 +402,8 @@ const FiscalConfigModal = ({ isOpen, config, runtime, onSave, onClose }) => {
             </div>
             <div style={{ fontSize: '0.74rem', color: 'var(--color-text-muted)', marginTop: '0.65rem' }}>
               {isProd
-                ? 'Nota: valores predeterminados provisionales (IVA 10 %, precios con IVA incluido, límite simplificada 400 €, inicio de facturación por fecha de entrada). Las reservas anteriores no se modifican ni eliminan y pueden consultarse con el filtro de históricas.'
-                : 'Nota: tanto las series propuestas como el criterio fiscal definitivo quedan pendientes de validación por gestoría antes de habilitar emisión real.'}
+                ? 'Criterio fiscal AEAT (17/12/2026): factura simplificada predeterminada hasta 3.000 € IVA incluido (completa opcional o > 3.000 €), IVA 10 % en alquiler turístico ≤ 30 noches y exención automática > 30 noches sin servicios hoteleros, respetando fechas de devengo desde el 01/12/2026.'
+                : 'Nota: entorno de pruebas con criterios AEAT (simplificada hasta 3.000 €, IVA 10 % ≤ 30 noches, exención > 30 noches sin servicios hoteleros).'}
             </div>
           </div>
         </div>

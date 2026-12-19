@@ -43,9 +43,11 @@ export const MOCK_FISCAL_CONFIG_DEFAULT = {
   defaults: {
     seriesMode: 'separate', // 'separate' | 'shared'
     seriesShared: 'SIM-2026',
-    invoiceFormat: 'complete',
+    invoiceFormat: 'simplified',
+    simplifiedLimitEur: 3000,
     pricingMode: 'vat_included',
-    taxOption: '10'
+    taxOption: '10',
+    billingStartDate: '2026-12-01'
   }
 };
 

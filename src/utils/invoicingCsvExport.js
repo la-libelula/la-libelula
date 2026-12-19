@@ -46,8 +46,9 @@ function formatNumberES(value) {
 export function buildIssuedInvoicesCsv(invoices, { getHouseName, getChannelName } = {}) {
   const headers = [
     'Número factura',
-    'Fecha emisión',
+    'Fecha expedición',
     'Fecha operación',
+    'Fecha devengo',
     'Tipo',
     'Alojamiento',
     'Canal',
@@ -69,10 +70,13 @@ export function buildIssuedInvoicesCsv(invoices, { getHouseName, getChannelName 
   const rows = (invoices || []).map((inv) => {
     const isExempt = inv.taxTreatment === TAX_TREATMENTS.EXEMPT;
     const isNotSubject = inv.taxTreatment === TAX_TREATMENTS.NOT_SUBJECT;
+    const isMixed = Array.isArray(inv.taxBreakdown) && inv.taxBreakdown.length > 1;
+    const isFiscalReal = inv.status === 'issued' && inv.environmentMode === 'production_fiscal';
     return [
       escapeCsvCell(inv.simNumber || ''),
       escapeCsvCell(formatDateES(inv.issueDate)),
       escapeCsvCell(formatDateES(inv.operationDate)),
+      escapeCsvCell(formatDateES(inv.accrualDate || inv.operationDate)),
       escapeCsvCell(KIND_LABEL[inv.invoiceKind] || inv.invoiceKind || ''),
       escapeCsvCell(getHouseName ? getHouseName(inv.houseId) : inv.houseId || ''),
       escapeCsvCell(getChannelName ? getChannelName(inv.channelId) : inv.channelId || ''),
@@ -80,12 +84,14 @@ export function buildIssuedInvoicesCsv(invoices, { getHouseName, getChannelName 
       escapeCsvCell(inv.customer?.name || ''),
       escapeCsvCell(inv.customer?.taxId || ''),
       escapeCsvCell(inv.concept || ''),
-      escapeCsvCell(TAX_LABEL[inv.taxTreatment] || inv.taxTreatment || ''),
-      isExempt
-        ? escapeCsvCell('Exenta')
-        : isNotSubject
-          ? escapeCsvCell('No sujeta')
-          : escapeCsvCell(formatNumberES(inv.vatRate), { isNumeric: true }),
+      escapeCsvCell(isMixed ? 'Mixta (varios regímenes)' : TAX_LABEL[inv.taxTreatment] || inv.taxTreatment || ''),
+      isMixed
+        ? escapeCsvCell('Mixto')
+        : isExempt
+          ? escapeCsvCell('Exenta')
+          : isNotSubject
+            ? escapeCsvCell('No sujeta')
+            : escapeCsvCell(formatNumberES(inv.vatRate), { isNumeric: true }),
       escapeCsvCell(formatNumberES(inv.taxBase), { isNumeric: true }),
       isExempt || isNotSubject
         ? escapeCsvCell('0,00', { isNumeric: true })
@@ -95,9 +101,11 @@ export function buildIssuedInvoicesCsv(invoices, { getHouseName, getChannelName 
       escapeCsvCell(inv.rectificationReason || ''),
       escapeCsvCell(inv.pdfAvailable ? 'Disponible' : inv.pdfStatus || 'Pendiente'),
       escapeCsvCell(
-        inv.invoiceKind === INVOICE_KINDS.RECTIFYING
-          ? 'FACTURA RECTIFICATIVA DE PRUEBA — SIN VALIDEZ FISCAL'
-          : 'FACTURA DE PRUEBA — SIN VALIDEZ FISCAL'
+        isFiscalReal
+          ? ''
+          : inv.invoiceKind === INVOICE_KINDS.RECTIFYING
+            ? 'FACTURA RECTIFICATIVA DE PRUEBA — SIN VALIDEZ FISCAL'
+            : 'FACTURA DE PRUEBA — SIN VALIDEZ FISCAL'
       )
     ];
   });
@@ -118,7 +126,12 @@ export function buildFiscalSummaryCsv(
   const n = (v) => escapeCsvCell(formatNumberES(v), { isNumeric: true });
   const c = (v) => escapeCsvCell(String(Number(v) || 0), { isNumeric: true });
 
-  const dateBasisLabel = dateBasis === 'operationDate' ? 'Fecha de operación' : 'Fecha de emisión';
+  const dateBasisLabel =
+    dateBasis === 'accrualDate'
+      ? 'Fecha de devengo'
+      : dateBasis === 'operationDate'
+        ? 'Fecha de operación'
+        : 'Fecha de expedición';
   const lines = [
     row([t('RESUMEN FISCAL DE PRUEBA — SIN VALIDEZ FISCAL (ENTORNO STAGING)')]),
     row([t('Aviso'), t('Documentación de prueba. No constituye liquidación fiscal definitiva (pendiente validación normativa F5).')]),

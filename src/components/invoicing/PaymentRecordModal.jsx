@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { X, Wallet, PlusCircle, RotateCcw, AlertTriangle, CheckCircle2 } from 'lucide-react';
-import { formatCurrencyES, formatDateES, formatDateTimeES } from '../../utils/invoicingCalculator';
+import { formatCurrencyES, formatDateES, formatDateTimeES, getBookingEconomicSummary } from '../../utils/invoicingCalculator';
 import { recordPaymentApi, reversePaymentApi } from '../../services/invoicingApi';
 
 const HOUSE_COLORS = {
@@ -33,6 +33,7 @@ const PaymentRecordModal = ({ isOpen, booking, houseName, onClose, onPaymentsCha
 
   const theme = HOUSE_COLORS[booking.houseId] || HOUSE_COLORS.gredos;
   const payments = Array.isArray(booking.payments) ? booking.payments : [];
+  const econ = getBookingEconomicSummary(booking);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -193,20 +194,47 @@ const PaymentRecordModal = ({ isOpen, booking, houseName, onClose, onPaymentsCha
           >
             <div>
               <div style={{ color: 'var(--color-text-muted)', fontSize: '0.71rem', fontWeight: 700, textTransform: 'uppercase' }}>
-                Total reserva
+                {econ.isPlatformChannel ? 'Bruto alojamiento (factura)' : 'Total reserva'}
               </div>
               <strong className="inv-money" style={{ fontSize: '0.98rem' }}>
                 {formatCurrencyES(booking.totalAmount)}
               </strong>
             </div>
-            <div>
-              <div style={{ color: 'var(--color-text-muted)', fontSize: '0.71rem', fontWeight: 700, textTransform: 'uppercase' }}>
-                Anticipo solicitado
+            {econ.isPlatformChannel ? (
+              <>
+                <div>
+                  <div style={{ color: 'var(--color-text-muted)', fontSize: '0.71rem', fontWeight: 700, textTransform: 'uppercase' }}>
+                    Comisión plataforma
+                  </div>
+                  <strong className="inv-money" style={{ fontSize: '0.98rem', color: '#9a3412' }}>
+                    {formatCurrencyES(econ.channelCommission)}
+                    {econ.commissionRatePct > 0 ? ` (${econ.commissionRatePct}%)` : ''}
+                  </strong>
+                </div>
+                <div>
+                  <div style={{ color: 'var(--color-text-muted)', fontSize: '0.71rem', fontWeight: 700, textTransform: 'uppercase' }}>
+                    Liquidación neta
+                  </div>
+                  <strong className="inv-money" style={{ fontSize: '0.98rem', color: '#0369a1' }}>
+                    {formatCurrencyES(econ.netIncome)}
+                  </strong>
+                  {econ.platformPayoutDate && (
+                    <div style={{ fontSize: '0.68rem', color: 'var(--color-text-muted)' }}>
+                      Recibida: {formatDateES(econ.platformPayoutDate)}
+                    </div>
+                  )}
+                </div>
+              </>
+            ) : (
+              <div>
+                <div style={{ color: 'var(--color-text-muted)', fontSize: '0.71rem', fontWeight: 700, textTransform: 'uppercase' }}>
+                  Anticipo solicitado
+                </div>
+                <strong className="inv-money" style={{ fontSize: '0.98rem' }}>
+                  {formatCurrencyES(booking.deposit)}
+                </strong>
               </div>
-              <strong className="inv-money" style={{ fontSize: '0.98rem' }}>
-                {formatCurrencyES(booking.deposit)}
-              </strong>
-            </div>
+            )}
             <div>
               <div style={{ color: 'var(--color-text-muted)', fontSize: '0.71rem', fontWeight: 700, textTransform: 'uppercase' }}>
                 Total cobrado
@@ -300,7 +328,11 @@ const PaymentRecordModal = ({ isOpen, booking, houseName, onClose, onPaymentsCha
               </div>
 
               <div>
-                <label style={labelStyle} htmlFor="pay-date">Fecha efectiva del cobro</label>
+                <label style={labelStyle} htmlFor="pay-date">
+                  {paymentScope === 'platform_net_payout'
+                    ? 'Fecha de liquidación bancaria de plataforma'
+                    : 'Fecha efectiva de cobro del cliente'}
+                </label>
                 <input
                   id="pay-date"
                   type="date"

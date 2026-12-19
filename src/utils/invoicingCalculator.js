@@ -18,9 +18,20 @@ export const TAX_TREATMENTS = {
   NOT_SUBJECT: 'not_subject'
 };
 
-export const DEFAULT_SIMPLIFIED_LIMIT_EUR = 400;
+export const LEGACY_SIMPLIFIED_LIMIT_EUR = 400;
+export const DEFAULT_SIMPLIFIED_LIMIT_EUR = 3000;
 export const EXTENDED_SIMPLIFIED_LIMIT_EUR = 3000;
 export const TRANSITIONAL_VAT_START_DATE = '2026-12-01';
+export const LONG_STAY_EXEMPT_NIGHTS_THRESHOLD = 30;
+
+export const EXEMPTION_REASONS = {
+  LONG_STAY_OVER_30_NIGHTS:
+    'Arrendamiento de vivienda superior a 30 noches sin servicios complementarios propios de hostelería, exento de IVA conforme al art. 20.Uno.23.º Ley 37/1992 (LIVA).',
+  PRE_START_ACCRUAL_EXEMPT:
+    'Operación exenta de IVA conforme al art. 20.Uno.23.º Ley 37/1992 (LIVA): devengo anterior al 01/12/2026 sin servicios complementarios de hostelería.',
+  PRE_START_ADVANCE_EXEMPT:
+    'Anticipo efectivamente cobrado antes del 01/12/2026 en operación anteriormente exenta (devengo en fecha de cobro, art. 75.Dos y art. 20.Uno.23.º LIVA).'
+};
 
 export const INVOICE_KINDS = {
   ADVANCE: 'advance',
@@ -129,6 +140,283 @@ export function buildDefaultInvoiceConcept({
 }
 
 /**
+ * Determina el tratamiento automático de IVA según criterios AEAT (FAQs 17/12/2026):
+ * - Devengo < 01/12/2026 (sin servicios hoteleros): Exento (0 %).
+ * - Estancia > 30 noches sin servicios hoteleros: Exento (0 %).
+ * - Estancia turística <= 30 noches con devengo >= 01/12/2026: Gravada IVA 10 %.
+ */
+export function determineAutomaticTaxTreatment({
+  nights = 1,
+  accrualDate = '',
+  billingStartDate = TRANSITIONAL_VAT_START_DATE,
+  hasHotelServices = false,
+  isAdvance = false
+} = {}) {
+  const effectiveStart =
+    typeof billingStartDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(billingStartDate.slice(0, 10))
+      ? billingStartDate.slice(0, 10)
+      : TRANSITIONAL_VAT_START_DATE;
+  const effAccrual =
+    typeof accrualDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(accrualDate.slice(0, 10))
+      ? accrualDate.slice(0, 10)
+      : '';
+  const nightsNum = Number(nights) || 0;
+
+  if (!hasHotelServices && effAccrual && effAccrual < effectiveStart) {
+    return {
+      taxOption: 'exempt',
+      taxTreatment: TAX_TREATMENTS.EXEMPT,
+      vatRate: 0,
+      exemptionReason: isAdvance
+        ? EXEMPTION_REASONS.PRE_START_ADVANCE_EXEMPT
+        : EXEMPTION_REASONS.PRE_START_ACCRUAL_EXEMPT,
+      ruleCode: isAdvance ? 'PRE_START_ADVANCE_EXEMPT' : 'PRE_START_EXEMPT',
+      ruleLabel: isAdvance
+        ? `Exenta — anticipo cobrado antes del ${formatDateES(effectiveStart)}`
+        : `Exenta — devengo anterior al ${formatDateES(effectiveStart)}`
+    };
+  }
+
+  if (!hasHotelServices && nightsNum > LONG_STAY_EXEMPT_NIGHTS_THRESHOLD) {
+    return {
+      taxOption: 'exempt',
+      taxTreatment: TAX_TREATMENTS.EXEMPT,
+      vatRate: 0,
+      exemptionReason: EXEMPTION_REASONS.LONG_STAY_OVER_30_NIGHTS,
+      ruleCode: 'LONG_STAY_EXEMPT',
+      ruleLabel: `Exenta — estancia superior a ${LONG_STAY_EXEMPT_NIGHTS_THRESHOLD} noches sin servicios hoteleros`
+    };
+  }
+
+  return {
+    taxOption: '10',
+    taxTreatment: TAX_TREATMENTS.TAXABLE,
+    vatRate: 10,
+    exemptionReason: '',
+    ruleCode: 'TOURIST_10',
+    ruleLabel: `Gravada — IVA 10 % (alquiler turístico ≤ ${LONG_STAY_EXEMPT_NIGHTS_THRESHOLD} noches)`
+  };
+}
+
+/**
+ * Determina el formato de factura predeterminado (Simplificada hasta 3.000 € IVA incl., Completa si lo supera).
+ */
+export function resolveDefaultInvoiceFormat({
+  totalAmount = 0,
+  simplifiedLimitEur = DEFAULT_SIMPLIFIED_LIMIT_EUR,
+  configuredDefault = INVOICE_FORMATS.SIMPLIFIED,
+  isRectifying = false,
+  origFormat = null
+} = {}) {
+  if (isRectifying) {
+    return origFormat || INVOICE_FORMATS.COMPLETE;
+  }
+  const limit = Number(simplifiedLimitEur) > 0 ? Number(simplifiedLimitEur) : DEFAULT_SIMPLIFIED_LIMIT_EUR;
+  const amountNum = Number(totalAmount) || 0;
+  if (amountNum > limit + 0.001) {
+    return INVOICE_FORMATS.COMPLETE;
+  }
+  return configuredDefault === INVOICE_FORMATS.COMPLETE
+    ? INVOICE_FORMATS.COMPLETE
+    : INVOICE_FORMATS.SIMPLIFIED;
+}
+
+/**
+ * Calcula una factura con múltiples líneas que pueden tener distintos tratamientos fiscales
+ * (p. ej. anticipo exento anterior al 01/12/2026 + resto gravado al 10 % IVA).
+ * Garantiza aritmética exacta en céntimos y desglose por tipo impositivo.
+ */
+export function calculateMixedInvoiceLines(
+  rawLines = [],
+  { pricingMode = PRICING_MODES.VAT_INCLUDED, bookingGrossTotal = null, previouslyInvoicedAdvance = 0 } = {}
+) {
+  if (!Array.isArray(rawLines) || rawLines.length === 0) {
+    return {
+      valid: false,
+      error: 'Debes incluir al menos una línea fiscal válida.',
+      taxBase: 0,
+      vatRate: 0,
+      vatAmount: 0,
+      totalAmount: 0,
+      previouslyInvoicedAdvance: 0,
+      remainingAmount: 0,
+      isExempt: false,
+      isNotSubject: false,
+      isMixed: false,
+      lines: [],
+      taxBreakdown: [],
+      vatLabel: '0,00 €'
+    };
+  }
+
+  let totalBaseCents = 0;
+  let totalVatCents = 0;
+  let totalCents = 0;
+  const computedLines = [];
+  const breakdownMap = new Map();
+
+  for (let i = 0; i < rawLines.length; i++) {
+    const ln = rawLines[i] || {};
+    const lineAmountCents = eurosToCents(ln.amount);
+    if (Number.isNaN(lineAmountCents) || lineAmountCents <= 0) {
+      return {
+        valid: false,
+        error: `La línea ${i + 1} debe tener un importe válido mayor que 0.`,
+        taxBase: 0,
+        vatRate: 0,
+        vatAmount: 0,
+        totalAmount: 0,
+        previouslyInvoicedAdvance: 0,
+        remainingAmount: 0,
+        isExempt: false,
+        isNotSubject: false,
+        isMixed: false,
+        lines: [],
+        taxBreakdown: [],
+        vatLabel: '0,00 €'
+      };
+    }
+
+    const tx = ln.taxTreatment || TAX_TREATMENTS.TAXABLE;
+    const isExempt = tx === TAX_TREATMENTS.EXEMPT;
+    const isNotSubject = tx === TAX_TREATMENTS.NOT_SUBJECT;
+    const effRate =
+      isExempt || isNotSubject || tx === TAX_TREATMENTS.TAXABLE_ZERO ? 0 : Number(ln.vatRate ?? 10);
+
+    if (!Number.isFinite(effRate) || effRate < 0 || effRate > 100) {
+      return {
+        valid: false,
+        error: `El tipo de IVA de la línea ${i + 1} no es válido.`,
+        taxBase: 0,
+        vatRate: 0,
+        vatAmount: 0,
+        totalAmount: 0,
+        previouslyInvoicedAdvance: 0,
+        remainingAmount: 0,
+        isExempt: false,
+        isNotSubject: false,
+        isMixed: false,
+        lines: [],
+        taxBreakdown: [],
+        vatLabel: '0,00 €'
+      };
+    }
+
+    let baseCents = 0;
+    let vatCents = 0;
+    let lineTotalCents = 0;
+
+    if (effRate === 0) {
+      baseCents = lineAmountCents;
+      vatCents = 0;
+      lineTotalCents = lineAmountCents;
+    } else if (pricingMode === PRICING_MODES.VAT_INCLUDED) {
+      lineTotalCents = lineAmountCents;
+      baseCents = roundCents(lineTotalCents / (1 + effRate / 100));
+      vatCents = lineTotalCents - baseCents;
+    } else {
+      baseCents = lineAmountCents;
+      vatCents = roundCents((baseCents * effRate) / 100);
+      lineTotalCents = baseCents + vatCents;
+    }
+
+    totalBaseCents += baseCents;
+    totalVatCents += vatCents;
+    totalCents += lineTotalCents;
+
+    const lineObj = {
+      lineOrder: i + 1,
+      concept: String(ln.concept || '').trim() || `Concepto ${i + 1}`,
+      quantity: 1,
+      taxTreatment: tx,
+      vatRate: effRate,
+      vatRateBps: Math.round(effRate * 100),
+      exemptionReason: isExempt || isNotSubject ? String(ln.exemptionReason || '').trim() : '',
+      accrualDate: ln.accrualDate || null,
+      unitPriceCents: baseCents,
+      taxBaseCents: baseCents,
+      vatAmountCents: vatCents,
+      totalCents: lineTotalCents,
+      taxBase: centsToEuros(baseCents),
+      vatAmount: centsToEuros(vatCents),
+      totalAmount: centsToEuros(lineTotalCents)
+    };
+    computedLines.push(lineObj);
+
+    const bKey = `${tx}:${effRate}`;
+    const bucket = breakdownMap.get(bKey) || {
+      taxTreatment: tx,
+      vatRate: effRate,
+      baseCents: 0,
+      vatCents: 0,
+      totalCents: 0
+    };
+    bucket.baseCents += baseCents;
+    bucket.vatCents += vatCents;
+    bucket.totalCents += lineTotalCents;
+    breakdownMap.set(bKey, bucket);
+  }
+
+  const taxBreakdown = [...breakdownMap.values()].map((b) => ({
+    taxTreatment: b.taxTreatment,
+    vatRate: b.vatRate,
+    taxBase: centsToEuros(b.baseCents),
+    vatAmount: centsToEuros(b.vatCents),
+    totalAmount: centsToEuros(b.totalCents),
+    label:
+      b.taxTreatment === TAX_TREATMENTS.EXEMPT
+        ? 'Exenta de IVA'
+        : b.taxTreatment === TAX_TREATMENTS.NOT_SUBJECT
+          ? 'No sujeta a IVA'
+          : `IVA ${b.vatRate} %`
+  }));
+
+  const isMixed = taxBreakdown.length > 1;
+  const allExempt = taxBreakdown.length === 1 && taxBreakdown[0].taxTreatment === TAX_TREATMENTS.EXEMPT;
+  const allNotSubject =
+    taxBreakdown.length === 1 && taxBreakdown[0].taxTreatment === TAX_TREATMENTS.NOT_SUBJECT;
+  const dominantTaxable = taxBreakdown.find((b) => b.taxTreatment === TAX_TREATMENTS.TAXABLE);
+  const effectiveHeaderTreatment = dominantTaxable
+    ? TAX_TREATMENTS.TAXABLE
+    : taxBreakdown[0].taxTreatment;
+  const effectiveHeaderVatRate = dominantTaxable ? dominantTaxable.vatRate : taxBreakdown[0].vatRate;
+
+  const prevAdvCents = Math.max(0, eurosToCents(previouslyInvoicedAdvance || 0) || 0);
+  let remainingCents = 0;
+  if (bookingGrossTotal !== null && bookingGrossTotal !== undefined && bookingGrossTotal !== '') {
+    const bkCents = eurosToCents(bookingGrossTotal);
+    if (!Number.isNaN(bkCents) && bkCents >= 0) {
+      remainingCents = Math.max(0, bkCents - (prevAdvCents + totalCents));
+    }
+  }
+
+  const vatAmount = centsToEuros(totalVatCents);
+
+  return {
+    valid: true,
+    error: null,
+    taxBase: centsToEuros(totalBaseCents),
+    vatRate: effectiveHeaderVatRate,
+    vatAmount,
+    totalAmount: centsToEuros(totalCents),
+    previouslyInvoicedAdvance: centsToEuros(prevAdvCents),
+    remainingAmount: centsToEuros(remainingCents),
+    isExempt: allExempt,
+    isNotSubject: allNotSubject,
+    isMixed,
+    taxTreatment: effectiveHeaderTreatment,
+    pricingMode,
+    lines: computedLines,
+    taxBreakdown,
+    vatLabel: allExempt
+      ? 'Exento'
+      : allNotSubject
+        ? 'No sujeta'
+        : formatCurrencyES(vatAmount)
+  };
+}
+
+/**
  * Calcula base imponible, cuota de IVA, total, deducción de anticipos y saldo restante.
  */
 export function calculateInvoiceAmounts({
@@ -220,9 +508,22 @@ export function calculateInvoiceAmounts({
   let vatCents = 0;
   let totalCents = 0;
 
+  // Solo aplicar ajuste por diferencia acumulada (total estancia - anticipos) cuando los anticipos previos
+  // compartían el mismo régimen de IVA que la factura final. Si hubo un anticipo exento anterior al 01/12/2026
+  // (IVA = 0 sobre importe > 0) y el resto tributa al 10 %, NO se debe repercutir IVA sobre la parte exenta.
+  const prevVatCentsRaw =
+    previouslyInvoicedAdvanceVat !== null && previouslyInvoicedAdvanceVat !== undefined
+      ? eurosToCents(previouslyInvoicedAdvanceVat)
+      : null;
+  const priorAdvanceWasMixedOrExempt =
+    prevAdvanceCents > 0 &&
+    ((effectiveRate > 0 && prevVatCentsRaw === 0) ||
+      (effectiveRate === 0 && prevVatCentsRaw !== null && prevVatCentsRaw > 0));
+
   const hasCumulativeAdvBreakdown =
     invoiceKind === INVOICE_KINDS.FINAL &&
     prevAdvanceCents > 0 &&
+    !priorAdvanceWasMixedOrExempt &&
     previouslyInvoicedAdvanceBase !== null &&
     previouslyInvoicedAdvanceBase !== undefined &&
     previouslyInvoicedAdvanceVat !== null &&
@@ -305,19 +606,53 @@ export function calculateInvoiceAmounts({
 }
 
 /**
- * Calcula comisión estimada e ingreso neto informativos de una reserva de plataforma.
+ * Calcula comisión estimada, porcentaje e ingreso neto informativos de una reserva de plataforma
+ * (Booking / Airbnb), separando claramente el bruto del alojamiento, la comisión y la liquidación neta.
  */
 export function getBookingEconomicSummary(booking) {
   const grossCents = eurosToCents(booking?.totalAmount || 0);
   const netCents = eurosToCents(booking?.netIncome ?? booking?.totalAmount ?? 0);
   const depositCents = eurosToCents(booking?.deposit || 0);
-  const commissionCents = Math.max(0, grossCents - netCents);
+  const safeGrossCents = Number.isNaN(grossCents) ? 0 : grossCents;
+  const safeNetCents = Number.isNaN(netCents) ? 0 : netCents;
+  const commissionCents = Math.max(0, safeGrossCents - safeNetCents);
+  const channelId = String(booking?.channelId || '').toLowerCase();
+  const isPlatformChannel = channelId === 'booking' || channelId === 'airbnb';
+  const commissionRatePct =
+    safeGrossCents > 0 ? Number(((commissionCents / safeGrossCents) * 100).toFixed(2)) : 0;
+
+  const payments = Array.isArray(booking?.payments) ? booking.payments : [];
+  let platformPayoutCents = 0;
+  let latestPlatformPayoutDate = null;
+  let latestCustomerPaymentDate = null;
+
+  for (const p of payments) {
+    if (p.isReversed) continue;
+    const pCents = Number(p.amountCents ?? eurosToCents(p.amount || 0)) || 0;
+    if (p.paymentScope === 'platform_net_payout') {
+      platformPayoutCents += pCents;
+      if (p.movementType === 'payment' && p.paymentDate) {
+        if (!latestPlatformPayoutDate || p.paymentDate > latestPlatformPayoutDate) {
+          latestPlatformPayoutDate = p.paymentDate;
+        }
+      }
+    } else if (p.paymentScope === 'gross_customer' && p.movementType === 'payment' && p.paymentDate) {
+      if (!latestCustomerPaymentDate || p.paymentDate > latestCustomerPaymentDate) {
+        latestCustomerPaymentDate = p.paymentDate;
+      }
+    }
+  }
 
   return {
-    grossAmount: centsToEuros(Number.isNaN(grossCents) ? 0 : grossCents),
-    channelCommission: centsToEuros(Number.isNaN(commissionCents) ? 0 : commissionCents),
-    netIncome: centsToEuros(Number.isNaN(netCents) ? 0 : netCents),
-    deposit: centsToEuros(Number.isNaN(depositCents) ? 0 : depositCents)
+    isPlatformChannel,
+    grossAmount: centsToEuros(safeGrossCents),
+    channelCommission: centsToEuros(commissionCents),
+    commissionRatePct,
+    netIncome: centsToEuros(safeNetCents),
+    deposit: centsToEuros(Number.isNaN(depositCents) ? 0 : depositCents),
+    platformPayoutRecorded: centsToEuros(Math.max(0, platformPayoutCents)),
+    platformPayoutDate: latestPlatformPayoutDate,
+    customerPaymentDate: latestCustomerPaymentDate
   };
 }
 
@@ -646,12 +981,19 @@ export function computeFiscalSummary(
     dateBasis = 'issueDate'
   } = {}
 ) {
-  const effectiveDateBasis = dateBasis === 'operationDate' ? 'operationDate' : 'issueDate';
+  const effectiveDateBasis =
+    dateBasis === 'accrualDate'
+      ? 'accrualDate'
+      : dateBasis === 'operationDate'
+        ? 'operationDate'
+        : 'issueDate';
 
   const getImputationDate = (inv) =>
-    effectiveDateBasis === 'operationDate'
-      ? inv.operationDate || inv.issueDate || ''
-      : inv.issueDate || inv.operationDate || '';
+    effectiveDateBasis === 'accrualDate'
+      ? inv.accrualDate || inv.operationDate || inv.issueDate || ''
+      : effectiveDateBasis === 'operationDate'
+        ? inv.operationDate || inv.issueDate || ''
+        : inv.issueDate || inv.operationDate || '';
 
   const filtered = issuedInvoices.filter((inv) => {
     if (inv.status === 'draft') return false;
@@ -715,6 +1057,8 @@ export function computeFiscalSummary(
     const isExempt = inv.taxTreatment === TAX_TREATMENTS.EXEMPT;
     const isNotSubject = inv.taxTreatment === TAX_TREATMENTS.NOT_SUBJECT;
     const isRect = inv.invoiceKind === INVOICE_KINDS.RECTIFYING;
+    const hasMixedLines =
+      Array.isArray(inv.taxBreakdown) && inv.taxBreakdown.length > 1;
 
     taxBaseCents += safeBase;
     vatCents += safeVat;
@@ -726,39 +1070,80 @@ export function computeFiscalSummary(
       positiveTotalCents += safeTotal;
     }
 
-    if (isExempt || isNotSubject) {
-      exemptCents += safeBase;
-    } else {
-      taxableBaseCents += safeBase;
-    }
-
-    if (houseBuckets[inv.houseId]) {
-      const hb = houseBuckets[inv.houseId];
-      hb.documentsCount += 1;
-      hb.vatCents += safeVat;
-      hb.totalCents += safeTotal;
-      if (isExempt || isNotSubject) {
-        hb.exemptCents += safeBase;
-      } else {
-        hb.taxableBaseCents += safeBase;
+    if (hasMixedLines) {
+      const seenKeys = new Set();
+      for (const tbItem of inv.taxBreakdown) {
+        const bC = eurosToCents(tbItem.taxBase || 0) || 0;
+        const vC = eurosToCents(tbItem.vatAmount || 0) || 0;
+        const tC = eurosToCents(tbItem.totalAmount || 0) || 0;
+        const itemExempt = tbItem.taxTreatment === TAX_TREATMENTS.EXEMPT;
+        const itemNotSubject = tbItem.taxTreatment === TAX_TREATMENTS.NOT_SUBJECT;
+        if (itemExempt || itemNotSubject) {
+          exemptCents += bC;
+        } else {
+          taxableBaseCents += bC;
+        }
+        if (houseBuckets[inv.houseId]) {
+          if (itemExempt || itemNotSubject) {
+            houseBuckets[inv.houseId].exemptCents += bC;
+          } else {
+            houseBuckets[inv.houseId].taxableBaseCents += bC;
+          }
+        }
+        let tKey = 'rate10';
+        if (itemExempt) tKey = 'exempt';
+        else if (itemNotSubject) tKey = 'notSubject';
+        else if (tbItem.taxTreatment === TAX_TREATMENTS.TAXABLE_ZERO || Number(tbItem.vatRate) === 0) tKey = 'rate0';
+        else if (Number(tbItem.vatRate) === 21) tKey = 'rate21';
+        const tb = treatmentBuckets[tKey];
+        if (!seenKeys.has(tKey)) {
+          tb.documentsCount += 1;
+          seenKeys.add(tKey);
+        }
+        tb.baseCents += bC;
+        tb.vatCents += vC;
+        tb.totalCents += tC;
       }
-    }
+      if (houseBuckets[inv.houseId]) {
+        houseBuckets[inv.houseId].documentsCount += 1;
+        houseBuckets[inv.houseId].vatCents += safeVat;
+        houseBuckets[inv.houseId].totalCents += safeTotal;
+      }
+    } else {
+      if (isExempt || isNotSubject) {
+        exemptCents += safeBase;
+      } else {
+        taxableBaseCents += safeBase;
+      }
 
-    let tKey = 'rate10';
-    if (isExempt) {
-      tKey = 'exempt';
-    } else if (isNotSubject) {
-      tKey = 'notSubject';
-    } else if (inv.taxTreatment === TAX_TREATMENTS.TAXABLE_ZERO || Number(inv.vatRate) === 0) {
-      tKey = 'rate0';
-    } else if (Number(inv.vatRate) === 21) {
-      tKey = 'rate21';
+      if (houseBuckets[inv.houseId]) {
+        const hb = houseBuckets[inv.houseId];
+        hb.documentsCount += 1;
+        hb.vatCents += safeVat;
+        hb.totalCents += safeTotal;
+        if (isExempt || isNotSubject) {
+          hb.exemptCents += safeBase;
+        } else {
+          hb.taxableBaseCents += safeBase;
+        }
+      }
+
+      let tKey = 'rate10';
+      if (isExempt) {
+        tKey = 'exempt';
+      } else if (isNotSubject) {
+        tKey = 'notSubject';
+      } else if (inv.taxTreatment === TAX_TREATMENTS.TAXABLE_ZERO || Number(inv.vatRate) === 0) {
+        tKey = 'rate0';
+      } else if (Number(inv.vatRate) === 21) {
+        tKey = 'rate21';
+      }
+      const tb = treatmentBuckets[tKey];
+      tb.documentsCount += 1;
+      tb.baseCents += safeBase;
+      tb.vatCents += safeVat;
+      tb.totalCents += safeTotal;
     }
-    const tb = treatmentBuckets[tKey];
-    tb.documentsCount += 1;
-    tb.baseCents += safeBase;
-    tb.vatCents += safeVat;
-    tb.totalCents += safeTotal;
 
     const kKey = kindBuckets[inv.invoiceKind] ? inv.invoiceKind : 'full';
     const kb = kindBuckets[kKey];

@@ -30,7 +30,7 @@ const InvoiceA4Preview = ({
   invoiceFormat,
   issueDate,
   operationDate,
-  bookingReference,
+  accrualDate = '',
   checkIn,
   checkOut,
   nights,
@@ -178,11 +178,16 @@ const InvoiceA4Preview = ({
           </div>
           <div style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)', lineHeight: 1.55 }}>
             <div>
-              Fecha de emisión: <strong style={{ color: 'var(--color-text)' }}>{formatDateES(issueDate)}</strong>
+              Fecha de expedición: <strong style={{ color: 'var(--color-text)' }}>{formatDateES(issueDate)}</strong>
             </div>
             <div>
               Fecha de operación: <strong style={{ color: 'var(--color-text)' }}>{formatDateES(operationDate)}</strong>
             </div>
+            {accrualDate && accrualDate !== operationDate && (
+              <div>
+                Fecha de devengo: <strong style={{ color: 'var(--color-text)' }}>{formatDateES(accrualDate)}</strong>
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -248,11 +253,6 @@ const InvoiceA4Preview = ({
           <div style={{ fontSize: '0.81rem', marginTop: '0.24rem', color: 'var(--color-text)' }}>
             Estancia: <strong>{formatDateES(checkIn)}</strong> a <strong>{formatDateES(checkOut)}</strong> ({nights || 1} {Number(nights) === 1 ? 'noche' : 'noches'})
           </div>
-          {bookingReference && (
-            <div style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)', marginTop: '0.18rem' }}>
-              Referencia de reserva: <strong style={{ color: 'var(--color-text)' }}>{bookingReference}</strong>
-            </div>
-          )}
         </div>
       </div>
 
@@ -316,62 +316,104 @@ const InvoiceA4Preview = ({
             </tr>
           </thead>
           <tbody>
-            <tr style={{ backgroundColor: '#ffffff' }}>
-              <td style={{ padding: '0.95rem 0.7rem', lineHeight: 1.5, color: 'var(--color-text)' }}>
-                <div style={{ fontWeight: 600 }}>{concept}</div>
-                {invoiceKind === INVOICE_KINDS.FINAL && calc.previouslyInvoicedAdvance > 0 && (
-                  <div style={{ fontSize: '0.78rem', color: 'var(--color-text-muted)', marginTop: '0.35rem', lineHeight: 1.5 }}>
-                    {fullStayTotal ? (
-                      <div>
-                        Importe total de la estancia: <strong className="inv-money">{formatCurrencyES(fullStayTotal)}</strong>
-                      </div>
-                    ) : null}
-                    {Array.isArray(priorAdvances) && priorAdvances.length > 0 ? (
-                      priorAdvances.map((adv) => (
-                        <div key={adv.id || adv.simNumber}>
-                          Anticipo facturado <strong>{adv.simNumber}</strong> ({formatDateES(adv.issueDate)}):{' '}
-                          <strong className="inv-money">-{formatCurrencyES(adv.netTotal)}</strong>
-                          {adv.hasRectifications ? ' (neto tras rectificación)' : ''}
+            {Array.isArray(calc?.lines) && calc.lines.length > 1 ? (
+              calc.lines.map((ln, idx) => {
+                const lnExempt = ln.taxTreatment === 'exempt';
+                const lnNotSubj = ln.taxTreatment === 'not_subject';
+                return (
+                  <tr key={ln.lineOrder || idx} style={{ backgroundColor: idx % 2 === 1 ? '#fafafa' : '#ffffff', borderTop: idx > 0 ? '1px solid var(--color-border)' : 'none' }}>
+                    <td style={{ padding: '0.82rem 0.7rem', lineHeight: 1.45, color: 'var(--color-text)' }}>
+                      <div style={{ fontWeight: 600 }}>{ln.concept}</div>
+                      {(lnExempt || lnNotSubj) && ln.exemptionReason && (
+                        <div style={{ fontSize: '0.75rem', color: '#92400e', marginTop: '0.25rem' }}>
+                          {ln.exemptionReason}
                         </div>
-                      ))
-                    ) : (
-                      <div>
-                        Descontado anticipo facturado anteriormente:{' '}
-                        <strong className="inv-money">{formatCurrencyES(calc.previouslyInvoicedAdvance)}</strong>
-                      </div>
-                    )}
-                  </div>
-                )}
-                {(calc.isExempt || calc.isNotSubject) && exemptionReason && (
-                  <div style={{ fontSize: '0.77rem', color: '#92400e', marginTop: '0.32rem' }}>
-                    {exemptionReason}
-                  </div>
-                )}
-              </td>
-              <td style={{ textAlign: 'right', padding: '0.95rem 0.55rem', verticalAlign: 'top', color: 'var(--color-text-muted)' }}>
-                1
-              </td>
-              <td style={{ textAlign: 'right', padding: '0.95rem 0.65rem', verticalAlign: 'top' }}>
-                <span className="inv-money">{formatCurrencyES(calc.taxBase)}</span>
-              </td>
-              <td style={{ textAlign: 'right', padding: '0.95rem 0.65rem', verticalAlign: 'top', fontWeight: 600 }}>
-                <span className="inv-money">{formatCurrencyES(calc.taxBase)}</span>
-              </td>
-              <td style={{ textAlign: 'right', padding: '0.95rem 0.65rem', verticalAlign: 'top', whiteSpace: 'nowrap', color: 'var(--color-text-muted)' }}>
-                {calc.isExempt ? (
-                  'Exenta'
-                ) : calc.isNotSubject ? (
-                  'No sujeta'
-                ) : (
-                  <>
-                    {calc.vatRate} % (<strong className="inv-money" style={{ color: 'var(--color-text)' }}>{formatCurrencyES(calc.vatAmount)}</strong>)
-                  </>
-                )}
-              </td>
-              <td style={{ textAlign: 'right', padding: '0.95rem 0.7rem', verticalAlign: 'top', fontWeight: 800, color: primary }}>
-                <span className="inv-money">{formatCurrencyES(calc.totalAmount)}</span>
-              </td>
-            </tr>
+                      )}
+                    </td>
+                    <td style={{ textAlign: 'right', padding: '0.82rem 0.55rem', verticalAlign: 'top', color: 'var(--color-text-muted)' }}>
+                      {ln.quantity || 1}
+                    </td>
+                    <td style={{ textAlign: 'right', padding: '0.82rem 0.65rem', verticalAlign: 'top' }}>
+                      <span className="inv-money">{formatCurrencyES(ln.taxBase)}</span>
+                    </td>
+                    <td style={{ textAlign: 'right', padding: '0.82rem 0.65rem', verticalAlign: 'top', fontWeight: 600 }}>
+                      <span className="inv-money">{formatCurrencyES(ln.taxBase)}</span>
+                    </td>
+                    <td style={{ textAlign: 'right', padding: '0.82rem 0.65rem', verticalAlign: 'top', whiteSpace: 'nowrap', color: 'var(--color-text-muted)' }}>
+                      {lnExempt ? (
+                        'Exenta'
+                      ) : lnNotSubj ? (
+                        'No sujeta'
+                      ) : (
+                        <>
+                          {ln.vatRate} % (<strong className="inv-money" style={{ color: 'var(--color-text)' }}>{formatCurrencyES(ln.vatAmount)}</strong>)
+                        </>
+                      )}
+                    </td>
+                    <td style={{ textAlign: 'right', padding: '0.82rem 0.7rem', verticalAlign: 'top', fontWeight: 800, color: primary }}>
+                      <span className="inv-money">{formatCurrencyES(ln.totalAmount)}</span>
+                    </td>
+                  </tr>
+                );
+              })
+            ) : (
+              <tr style={{ backgroundColor: '#ffffff' }}>
+                <td style={{ padding: '0.95rem 0.7rem', lineHeight: 1.5, color: 'var(--color-text)' }}>
+                  <div style={{ fontWeight: 600 }}>{concept}</div>
+                  {invoiceKind === INVOICE_KINDS.FINAL && calc.previouslyInvoicedAdvance > 0 && (
+                    <div style={{ fontSize: '0.78rem', color: 'var(--color-text-muted)', marginTop: '0.35rem', lineHeight: 1.5 }}>
+                      {fullStayTotal ? (
+                        <div>
+                          Importe total de la estancia: <strong className="inv-money">{formatCurrencyES(fullStayTotal)}</strong>
+                        </div>
+                      ) : null}
+                      {Array.isArray(priorAdvances) && priorAdvances.length > 0 ? (
+                        priorAdvances.map((adv) => (
+                          <div key={adv.id || adv.simNumber}>
+                            Anticipo facturado <strong>{adv.simNumber}</strong> ({formatDateES(adv.issueDate)}):{' '}
+                            <strong className="inv-money">-{formatCurrencyES(adv.netTotal)}</strong>
+                            {adv.hasRectifications ? ' (neto tras rectificación)' : ''}
+                          </div>
+                        ))
+                      ) : (
+                        <div>
+                          Descontado anticipo facturado anteriormente:{' '}
+                          <strong className="inv-money">{formatCurrencyES(calc.previouslyInvoicedAdvance)}</strong>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {(calc.isExempt || calc.isNotSubject) && exemptionReason && (
+                    <div style={{ fontSize: '0.77rem', color: '#92400e', marginTop: '0.32rem' }}>
+                      {exemptionReason}
+                    </div>
+                  )}
+                </td>
+                <td style={{ textAlign: 'right', padding: '0.95rem 0.55rem', verticalAlign: 'top', color: 'var(--color-text-muted)' }}>
+                  1
+                </td>
+                <td style={{ textAlign: 'right', padding: '0.95rem 0.65rem', verticalAlign: 'top' }}>
+                  <span className="inv-money">{formatCurrencyES(calc.taxBase)}</span>
+                </td>
+                <td style={{ textAlign: 'right', padding: '0.95rem 0.65rem', verticalAlign: 'top', fontWeight: 600 }}>
+                  <span className="inv-money">{formatCurrencyES(calc.taxBase)}</span>
+                </td>
+                <td style={{ textAlign: 'right', padding: '0.95rem 0.65rem', verticalAlign: 'top', whiteSpace: 'nowrap', color: 'var(--color-text-muted)' }}>
+                  {calc.isExempt ? (
+                    'Exenta'
+                  ) : calc.isNotSubject ? (
+                    'No sujeta'
+                  ) : (
+                    <>
+                      {calc.vatRate} % (<strong className="inv-money" style={{ color: 'var(--color-text)' }}>{formatCurrencyES(calc.vatAmount)}</strong>)
+                    </>
+                  )}
+                </td>
+                <td style={{ textAlign: 'right', padding: '0.95rem 0.7rem', verticalAlign: 'top', fontWeight: 800, color: primary }}>
+                  <span className="inv-money">{formatCurrencyES(calc.totalAmount)}</span>
+                </td>
+              </tr>
+            )}
           </tbody>
         </table>
       </div>
@@ -389,16 +431,39 @@ const InvoiceA4Preview = ({
           }}
         >
           <div style={{ backgroundColor: softBg, padding: '0.75rem 1rem', fontSize: '0.86rem' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.75rem', marginBottom: '0.4rem' }}>
-              <span style={{ color: 'var(--color-text-muted)' }}>Base imponible</span>
-              <strong className="inv-money" style={{ color: 'var(--color-text)' }}>{formatCurrencyES(calc.taxBase)}</strong>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.75rem' }}>
-              <span style={{ color: 'var(--color-text-muted)' }}>
-                IVA ({calc.isExempt ? 'Exenta' : calc.isNotSubject ? 'No sujeta' : `${calc.vatRate} %`})
-              </span>
-              <strong className="inv-money" style={{ color: 'var(--color-text)' }}>{calc.vatLabel}</strong>
-            </div>
+            {Array.isArray(calc?.taxBreakdown) && calc.taxBreakdown.length > 1 ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+                {calc.taxBreakdown.map((tb, idx) => (
+                  <React.Fragment key={`${tb.taxTreatment}-${tb.vatRate}-${idx}`}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.75rem' }}>
+                      <span style={{ color: 'var(--color-text-muted)' }}>
+                        Base ({tb.taxTreatment === 'exempt' ? 'Exenta' : tb.taxTreatment === 'not_subject' ? 'No sujeta' : `IVA ${tb.vatRate} %`})
+                      </span>
+                      <strong className="inv-money" style={{ color: 'var(--color-text)' }}>{formatCurrencyES(tb.taxBase)}</strong>
+                    </div>
+                    {tb.taxTreatment === 'taxable' && (
+                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.75rem' }}>
+                        <span style={{ color: 'var(--color-text-muted)' }}>IVA ({tb.vatRate} %)</span>
+                        <strong className="inv-money" style={{ color: 'var(--color-text)' }}>{formatCurrencyES(tb.vatAmount)}</strong>
+                      </div>
+                    )}
+                  </React.Fragment>
+                ))}
+              </div>
+            ) : (
+              <>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.75rem', marginBottom: '0.4rem' }}>
+                  <span style={{ color: 'var(--color-text-muted)' }}>Base imponible</span>
+                  <strong className="inv-money" style={{ color: 'var(--color-text)' }}>{formatCurrencyES(calc.taxBase)}</strong>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.75rem' }}>
+                  <span style={{ color: 'var(--color-text-muted)' }}>
+                    IVA ({calc.isExempt ? 'Exenta' : calc.isNotSubject ? 'No sujeta' : `${calc.vatRate} %`})
+                  </span>
+                  <strong className="inv-money" style={{ color: 'var(--color-text)' }}>{calc.vatLabel}</strong>
+                </div>
+              </>
+            )}
           </div>
           <div
             data-testid="a4-total-box"

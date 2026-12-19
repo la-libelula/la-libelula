@@ -31,9 +31,12 @@ import {
   formatDateTimeES,
   computeFiscalSummary,
   getBookingInvoicingState,
+  getBookingEconomicSummary,
+  resolveDefaultInvoiceFormat,
   evaluateDraftCompleteness,
   eurosToCents,
   centsToEuros,
+  DEFAULT_SIMPLIFIED_LIMIT_EUR,
   TAX_TREATMENTS,
   INVOICE_KINDS,
   INVOICE_FORMATS
@@ -271,9 +274,17 @@ const Invoicing = () => {
           ? matchingDrafts.some((d) => d.invoiceKind === INVOICE_KINDS.FINAL)
           : matchingDrafts.length > 0;
       const cust = b.customerDefaults || {};
-      const defaultFmt = fiscalConfig?.defaults?.invoiceFormat || INVOICE_FORMATS.COMPLETE;
+      const simplifiedLimitEur =
+        Number(fiscalConfig?.defaults?.simplifiedLimitEur) === 400
+          ? 400
+          : DEFAULT_SIMPLIFIED_LIMIT_EUR;
+      const effectiveFormat = resolveDefaultInvoiceFormat({
+        totalAmount: b.totalAmount || 0,
+        simplifiedLimitEur,
+        configuredDefault: fiscalConfig?.defaults?.invoiceFormat || INVOICE_FORMATS.SIMPLIFIED
+      });
       const hasCompleteCustomerFiscalData =
-        defaultFmt === INVOICE_FORMATS.SIMPLIFIED
+        effectiveFormat === INVOICE_FORMATS.SIMPLIFIED
           ? true
           : Boolean(
               cust.name?.trim() &&
@@ -283,9 +294,12 @@ const Invoicing = () => {
               cust.city?.trim() &&
               cust.province?.trim()
             );
+      const economicSummary = getBookingEconomicSummary(b);
       return {
         ...b,
         invoicingState,
+        economicSummary,
+        effectiveDefaultFormat: effectiveFormat,
         existingDraft,
         hasDraft: Boolean(existingDraft),
         hasActiveDraftForPending,
@@ -296,7 +310,7 @@ const Invoicing = () => {
         requiresBoundaryReview
       };
     });
-  }, [allBookings, issuedInvoices, drafts, billingStartDate, fiscalConfig?.defaults?.invoiceFormat]);
+  }, [allBookings, issuedInvoices, drafts, billingStartDate, fiscalConfig?.defaults?.invoiceFormat, fiscalConfig?.defaults?.simplifiedLimitEur]);
 
   // Todas las reservas activas sin facturar completamente (para KPIs económicos, incluyendo las que tienen borrador)
   const allActiveUninvoicedBookings = useMemo(
@@ -1537,7 +1551,14 @@ const Invoicing = () => {
                         </span>
                       )}
                       {!isNonBillable && !b.isHistorical && (
-                        b.hasCompleteCustomerFiscalData ? (
+                        b.effectiveDefaultFormat === INVOICE_FORMATS.SIMPLIFIED ? (
+                          <span
+                            data-testid={`badge-simplified-default-${b.id}`}
+                            style={{ fontSize: '0.71rem', fontWeight: 600, backgroundColor: '#f0fdf4', color: '#166534', padding: '2px 8px', borderRadius: '999px' }}
+                          >
+                            Simplificada
+                          </span>
+                        ) : b.hasCompleteCustomerFiscalData ? (
                           <span
                             data-testid={`badge-customer-complete-${b.id}`}
                             style={{ fontSize: '0.71rem', fontWeight: 600, backgroundColor: '#dcfce7', color: '#166534', padding: '2px 8px', borderRadius: '999px' }}
@@ -1585,36 +1606,38 @@ const Invoicing = () => {
 
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem', fontSize: '0.81rem', marginTop: '0.35rem' }}>
                       <span>
-                        Total reserva: <strong className="inv-money">{formatCurrencyES(st.totalAmount)}</strong>
+                        {b.economicSummary?.isPlatformChannel ? 'Bruto alojamiento:' : 'Total reserva:'}{' '}
+                        <strong className="inv-money">{formatCurrencyES(st.totalAmount)}</strong>
                       </span>
+                      {b.economicSummary?.isPlatformChannel ? (
+                        <>
+                          <span>
+                            Comisión {getChannelName(b.channelId)}:{' '}
+                            <strong className="inv-money" style={{ color: '#9a3412' }}>
+                              {formatCurrencyES(b.economicSummary.channelCommission)}
+                            </strong>
+                          </span>
+                          <span>
+                            Liquidación neta:{' '}
+                            <strong className="inv-money" style={{ color: '#0369a1' }}>
+                              {formatCurrencyES(b.economicSummary.netIncome)}
+                            </strong>
+                            {b.economicSummary.platformPayoutDate && (
+                              <span style={{ fontSize: '0.74rem', color: 'var(--color-text-muted)' }}>
+                                {' '}({formatDateES(b.economicSummary.platformPayoutDate)})
+                              </span>
+                            )}
+                          </span>
+                        </>
+                      ) : (
+                        <span>
+                          Anticipo solicitado: <strong className="inv-money">{formatCurrencyES(b.deposit || 0)}</strong>
+                        </span>
+                      )}
                       <span>
-                        Anticipo solicitado: <strong className="inv-money">{formatCurrencyES(b.deposit || 0)}</strong>
-                      </span>
-                      <span>
-                        Total cobrado:{' '}
+                        Cobrado cliente:{' '}
                         <strong className="inv-money" style={{ color: (b.totalCollected || 0) > 0 ? '#166534' : 'var(--color-text-muted)' }}>
                           {formatCurrencyES(b.totalCollected || 0)}
-                        </strong>
-                      </span>
-                      <span>
-                        Pendiente de cobrar:{' '}
-                        <strong className="inv-money" style={{ color: (b.pendingToCollect ?? st.totalAmount) > 0 ? '#92400e' : '#166534' }}>
-                          {formatCurrencyES(b.pendingToCollect ?? st.totalAmount)}
-                        </strong>
-                      </span>
-                    </div>
-
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem', fontSize: '0.78rem', color: 'var(--color-text-muted)', marginTop: '0.24rem' }}>
-                      <span>
-                        Anticipo facturado:{' '}
-                        <strong className="inv-money" style={{ color: st.advanceInvoiced > 0 ? '#92400e' : 'var(--color-text-muted)' }}>
-                          {formatCurrencyES(st.advanceInvoiced)}
-                        </strong>
-                      </span>
-                      <span>
-                        Total facturado:{' '}
-                        <strong className="inv-money" style={{ color: st.invoicedAmount > 0 ? '#166534' : 'var(--color-text-muted)' }}>
-                          {formatCurrencyES(st.invoicedAmount)}
                         </strong>
                       </span>
                       <span>
@@ -1624,6 +1647,23 @@ const Invoicing = () => {
                         </strong>
                       </span>
                     </div>
+
+                    {(st.advanceInvoiced > 0 || st.invoicedAmount > 0) && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem', fontSize: '0.77rem', color: 'var(--color-text-muted)', marginTop: '0.22rem' }}>
+                        <span>
+                          Anticipo facturado:{' '}
+                          <strong className="inv-money" style={{ color: '#92400e' }}>
+                            {formatCurrencyES(st.advanceInvoiced)}
+                          </strong>
+                        </span>
+                        <span>
+                          Total facturado:{' '}
+                          <strong className="inv-money" style={{ color: '#166534' }}>
+                            {formatCurrencyES(st.invoicedAmount)}
+                          </strong>
+                        </span>
+                      </div>
+                    )}
 
                     {st.fullyInvoicedByAdvances && (
                       <div style={{ fontSize: '0.74rem', color: '#166534', fontWeight: 600, marginTop: '0.25rem' }}>
@@ -2426,8 +2466,9 @@ const Invoicing = () => {
                   Criterio temporal
                 </label>
                 <select value={summaryDateBasis} onChange={(e) => setSummaryDateBasis(e.target.value)} style={filterInputStyle} data-testid="summary-date-basis">
-                  <option value="issueDate">Fecha de emisión</option>
+                  <option value="issueDate">Fecha de expedición</option>
                   <option value="operationDate">Fecha de operación</option>
+                  <option value="accrualDate">Fecha de devengo</option>
                 </select>
               </div>
             </div>
@@ -2449,7 +2490,7 @@ const Invoicing = () => {
               }}
             >
               <span>
-                Criterio temporal activo: <strong>{summaryDateBasis === 'operationDate' ? 'Fecha de operación' : 'Fecha de emisión'}</strong> · Excluye borradores, cobros sin facturar y comisiones de plataformas.{' '}
+                Criterio temporal activo: <strong>{summaryDateBasis === 'accrualDate' ? 'Fecha de devengo' : summaryDateBasis === 'operationDate' ? 'Fecha de operación' : 'Fecha de expedición'}</strong> · Excluye borradores, cobros sin facturar y comisiones de plataformas.{' '}
             {fiscalRuntime.isProductionFiscal
               ? 'Resumen calculado sobre facturas confirmadas.'
               : 'Documentación de prueba sin validez fiscal (entorno STAGING).'}
