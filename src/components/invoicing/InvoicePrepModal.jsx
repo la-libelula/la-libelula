@@ -1832,8 +1832,16 @@ const InvoicePrepModal = ({
                       readOnly={isAmountLocked}
                       value={amountInput}
                       onChange={(e) => {
-                        setAmountInput(e.target.value);
+                        const rawVal = e.target.value;
+                        setAmountInput(rawVal);
                         clearFieldError('amount');
+                        if (!isRectifying && invoiceFormat === INVOICE_FORMATS.SIMPLIFIED) {
+                          const parsed = Number(String(rawVal).replace(',', '.'));
+                          if (Number.isFinite(parsed) && parsed > simplifiedLimitEur + 0.001) {
+                            setInvoiceFormat(INVOICE_FORMATS.COMPLETE);
+                            clearFieldError('invoiceFormat');
+                          }
+                        }
                       }}
                       style={getFieldStyle('amount', isAmountLocked)}
                     />
