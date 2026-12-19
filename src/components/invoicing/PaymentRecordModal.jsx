@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { X, Wallet, PlusCircle, RotateCcw, AlertTriangle, CheckCircle2 } from 'lucide-react';
+import React, { useState, useRef } from 'react';
+import { X, Wallet, PlusCircle, RotateCcw, AlertTriangle, CheckCircle2, FileText } from 'lucide-react';
 import { formatCurrencyES, formatDateES, formatDateTimeES, getBookingEconomicSummary } from '../../utils/invoicingCalculator';
 import { recordPaymentApi, reversePaymentApi } from '../../services/invoicingApi';
 
@@ -17,9 +17,10 @@ const PAYMENT_METHODS = [
   { value: 'other', label: 'Otra' }
 ];
 
-const PaymentRecordModal = ({ isOpen, booking, houseName, onClose, onPaymentsChanged }) => {
+const PaymentRecordModal = ({ isOpen, booking, houseName, onClose, onPaymentsChanged, onOpenInvoicing = null }) => {
   const todayISO = new Date().toISOString().split('T')[0];
   const [amount, setAmount] = useState('');
+  const [quickMode, setQuickMode] = useState('custom'); // 'deposit' | 'remaining' | 'custom'
   const [paymentDate, setPaymentDate] = useState(todayISO);
   const [paymentMethod, setPaymentMethod] = useState('bizum');
   const [paymentScope, setPaymentScope] = useState('gross_customer');
@@ -28,18 +29,56 @@ const PaymentRecordModal = ({ isOpen, booking, houseName, onClose, onPaymentsCha
   const [reversingId, setReversingId] = useState(null);
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
+  const [showAdvanceHint, setShowAdvanceHint] = useState(false);
+  const submitLockRef = useRef(false);
+  const idempotencyRef = useRef({ fp: '', key: '' });
 
   if (!isOpen || !booking) return null;
 
   const theme = HOUSE_COLORS[booking.houseId] || HOUSE_COLORS.gredos;
   const payments = Array.isArray(booking.payments) ? booking.payments : [];
   const econ = getBookingEconomicSummary(booking);
+  const totalCollected = Number(booking.totalCollected || 0);
+  const totalAmount = Number(booking.totalAmount || 0);
+  const requestedDeposit = Number(booking.deposit || 0);
+  const pendingDeposit = Math.max(0, Number((requestedDeposit - totalCollected).toFixed(2)));
+  const pendingToCollect = Math.max(0, Number((totalAmount - totalCollected).toFixed(2)));
+
+  const selectQuickOption = (mode) => {
+    setQuickMode(mode);
+    setPaymentScope('gross_customer');
+    setError('');
+    if (mode === 'deposit' && pendingDeposit > 0) {
+      setAmount(String(pendingDeposit));
+      if (!notes.trim()) setNotes('Señal recibida del cliente');
+    } else if (mode === 'remaining' && pendingToCollect > 0) {
+      setAmount(String(pendingToCollect));
+      if (!notes.trim()) setNotes('Cobro importe restante de la estancia');
+    } else {
+      setAmount('');
+    }
+  };
+
+  const resolvePaymentIdemKey = (fpObj) => {
+    const fp = JSON.stringify(fpObj);
+    if (idempotencyRef.current.fp === fp && idempotencyRef.current.key) {
+      return idempotencyRef.current.key;
+    }
+    const rnd =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const nextKey = `pay-${rnd}`;
+    idempotencyRef.current = { fp, key: nextKey };
+    return nextKey;
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (submitting) return;
+    if (submitting || submitLockRef.current) return;
     setError('');
     setSuccessMsg('');
+    setShowAdvanceHint(false);
 
     const parsed = Number(String(amount).replace(',', '.').trim());
     if (!amount.trim() || !Number.isFinite(parsed) || parsed <= 0) {
@@ -47,24 +86,33 @@ const PaymentRecordModal = ({ isOpen, booking, houseName, onClose, onPaymentsCha
       return;
     }
 
+    submitLockRef.current = true;
     setSubmitting(true);
     try {
-      await recordPaymentApi({
+      const payloadToSend = {
         bookingId: booking.id,
         amount: parsed,
         paymentDate,
         paymentMethod,
         paymentScope,
         notes: notes.trim()
-      });
+      };
+      const idempotencyKey = resolvePaymentIdemKey(payloadToSend);
+      await recordPaymentApi({ ...payloadToSend, idempotencyKey });
+      idempotencyRef.current = { fp: '', key: '' };
       setAmount('');
       setNotes('');
+      setQuickMode('custom');
       setSuccessMsg('Cobro registrado correctamente.');
+      if (!econ.isPlatformChannel && paymentScope === 'gross_customer' && totalCollected + parsed < totalAmount - 0.009) {
+        setShowAdvanceHint(true);
+      }
       await onPaymentsChanged?.();
     } catch (err) {
       setError(err?.message || 'No se pudo registrar el cobro.');
     } finally {
       setSubmitting(false);
+      submitLockRef.current = false;
     }
   };
 
@@ -285,11 +333,42 @@ const PaymentRecordModal = ({ isOpen, booking, houseName, onClose, onPaymentsCha
                 fontSize: '0.82rem',
                 fontWeight: 600,
                 display: 'flex',
-                alignItems: 'center',
-                gap: '0.45rem'
+                flexDirection: 'column',
+                gap: '0.35rem'
               }}
             >
-              <CheckCircle2 size={15} /> {successMsg}
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                <CheckCircle2 size={15} /> {successMsg}
+              </div>
+              {showAdvanceHint && (
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.4rem', fontSize: '0.76rem', color: '#047857' }}>
+                  <span>Anticipo registrado: revisa si corresponde emitir factura de anticipo.</span>
+                  {onOpenInvoicing && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose?.();
+                        onOpenInvoicing();
+                      }}
+                      style={{
+                        padding: '0.25rem 0.6rem',
+                        borderRadius: '6px',
+                        border: '1px solid #059669',
+                        backgroundColor: 'white',
+                        color: '#065f46',
+                        fontWeight: 700,
+                        fontSize: '0.74rem',
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '0.3rem'
+                      }}
+                    >
+                      <FileText size={12} /> Preparar factura
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -307,6 +386,65 @@ const PaymentRecordModal = ({ isOpen, booking, houseName, onClose, onPaymentsCha
           >
             <div style={{ fontWeight: 700, fontSize: '0.88rem', color: theme.primary }}>
               Nuevo cobro recibido
+            </div>
+
+            {/* 3 opciones rápidas de cobro (F6.3.4) */}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }} data-testid="quick-payment-options">
+              {pendingDeposit > 0 && (
+                <button
+                  type="button"
+                  data-testid="quick-pay-deposit-btn"
+                  onClick={() => selectQuickOption('deposit')}
+                  style={{
+                    padding: '0.34rem 0.7rem',
+                    borderRadius: '999px',
+                    border: quickMode === 'deposit' ? `2px solid ${theme.primary}` : '1px solid var(--color-border)',
+                    backgroundColor: quickMode === 'deposit' ? theme.soft : 'white',
+                    color: quickMode === 'deposit' ? theme.primary : 'var(--color-text)',
+                    fontWeight: 600,
+                    fontSize: '0.76rem',
+                    cursor: 'pointer'
+                  }}
+                >
+                  Cobrar señal pendiente ({formatCurrencyES(pendingDeposit)})
+                </button>
+              )}
+              {pendingToCollect > 0 && (
+                <button
+                  type="button"
+                  data-testid="quick-pay-remaining-btn"
+                  onClick={() => selectQuickOption('remaining')}
+                  style={{
+                    padding: '0.34rem 0.7rem',
+                    borderRadius: '999px',
+                    border: quickMode === 'remaining' ? `2px solid ${theme.primary}` : '1px solid var(--color-border)',
+                    backgroundColor: quickMode === 'remaining' ? theme.soft : 'white',
+                    color: quickMode === 'remaining' ? theme.primary : 'var(--color-text)',
+                    fontWeight: 600,
+                    fontSize: '0.76rem',
+                    cursor: 'pointer'
+                  }}
+                >
+                  Cobrar importe restante ({formatCurrencyES(pendingToCollect)})
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid="quick-pay-custom-btn"
+                onClick={() => selectQuickOption('custom')}
+                style={{
+                  padding: '0.34rem 0.7rem',
+                  borderRadius: '999px',
+                  border: quickMode === 'custom' ? `2px solid ${theme.primary}` : '1px solid var(--color-border)',
+                  backgroundColor: quickMode === 'custom' ? theme.soft : 'white',
+                  color: quickMode === 'custom' ? theme.primary : 'var(--color-text)',
+                  fontWeight: 600,
+                  fontSize: '0.76rem',
+                  cursor: 'pointer'
+                }}
+              >
+                Otro importe
+              </button>
             </div>
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '0.7rem' }}>
@@ -341,6 +479,9 @@ const PaymentRecordModal = ({ isOpen, booking, houseName, onClose, onPaymentsCha
                   data-testid="payment-date-input"
                   style={inputStyle}
                 />
+                <div style={{ fontSize: '0.69rem', color: 'var(--color-text-muted)', marginTop: '0.18rem' }}>
+                  Confirma que corresponde a la fecha real del cobro.
+                </div>
               </div>
 
               <div>

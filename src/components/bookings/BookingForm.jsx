@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useApp } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { HOUSES, CHANNELS } from '../../utils/constants';
@@ -7,8 +8,13 @@ import Input from '../ui/Input';
 import Select from '../ui/Select';
 import DateRangePicker from '../ui/DateRangePicker';
 import { differenceInDays, parseISO } from 'date-fns';
-import { Save, X, Trash2, Send, Calculator, AlertTriangle, Check, Loader2 } from 'lucide-react';
+import { Save, X, Trash2, Send, Calculator, AlertTriangle, Check, Loader2, Wallet, ChevronDown, ChevronUp, FileText } from 'lucide-react';
 import { calculateStayPricing, generateStayNights } from '../../utils/stayPricing';
+import { fetchBookingPaymentsApi } from '../../services/invoicingApi';
+import { formatCurrencyES, formatDateES, eurosToCents, centsToEuros } from '../../utils/invoicingCalculator';
+import PaymentRecordModal from '../invoicing/PaymentRecordModal';
+
+const INVOICING_ENABLED = import.meta.env.VITE_ENABLE_INVOICING === 'true';
 
 const BookingForm = ({ onClose, initialData = null }) => {
     const {
@@ -28,9 +34,35 @@ const BookingForm = ({ onClose, initialData = null }) => {
     } = useApp();
     const [isSaving, setIsSaving] = useState(false);
     const { session } = useAuth();
+    const navigate = useNavigate();
     const [isSending, setIsSending] = useState(false);
     const [sentStatus, setSentStatus] = useState(null); // 'success' | 'error' | null
     const [suggestedState, setSuggestedState] = useState(null);
+
+    // F6.3.4: Integración de cobros efectivos compartidos con Facturación (invoicing_payments)
+    const [bookingPayments, setBookingPayments] = useState([]);
+    const [paymentsLoading, setPaymentsLoading] = useState(false);
+    const [paymentsError, setPaymentsError] = useState('');
+    const [showPaymentModal, setShowPaymentModal] = useState(false);
+    const [showPaymentsHistory, setShowPaymentsHistory] = useState(false);
+
+    const loadBookingPayments = useCallback(async () => {
+        if (!INVOICING_ENABLED || !initialData?.id || !session?.access_token) return;
+        setPaymentsLoading(true);
+        setPaymentsError('');
+        try {
+            const list = await fetchBookingPaymentsApi(initialData.id);
+            setBookingPayments(Array.isArray(list) ? list : []);
+        } catch (err) {
+            setPaymentsError(err?.message || 'No se pudieron cargar los cobros.');
+        } finally {
+            setPaymentsLoading(false);
+        }
+    }, [initialData?.id, session?.access_token]);
+
+    useEffect(() => {
+        loadBookingPayments();
+    }, [loadBookingPayments]);
 
     // FASE P7-E5A.9A: Carga e integración de Suplementos de Paquete
     const [packageSupplements, setPackageSupplements] = useState([]);
@@ -384,7 +416,64 @@ const BookingForm = ({ onClose, initialData = null }) => {
         }
     };
 
+    const paymentSummary = useMemo(() => {
+        const grossTotalNum = Number(formData.totalAmount) || 0;
+        const grossTotalCents = Math.max(0, eurosToCents(grossTotalNum) || 0);
+        const depositNum = Number(formData.deposit) || 0;
+        let collectedCents = 0;
+        let platformNetCents = 0;
+        let invoicedPaymentsCount = 0;
+        let uninvoicedCustomerPaymentsCount = 0;
+
+        for (const p of bookingPayments) {
+            const c = Number(p.amountCents ?? eurosToCents(p.amount || 0)) || 0;
+            if (p.paymentScope === 'gross_customer') {
+                collectedCents += c;
+                if (p.movementType === 'payment' && !p.isReversed) {
+                    if (p.invoicedDocumentNumber) invoicedPaymentsCount += 1;
+                    else uninvoicedCustomerPaymentsCount += 1;
+                }
+            } else if (p.paymentScope === 'platform_net_payout') {
+                platformNetCents += c;
+            }
+        }
+        const safeCollectedCents = Math.max(0, collectedCents);
+        const pendingCents = Math.max(0, grossTotalCents - safeCollectedCents);
+        return {
+            totalAmount: centsToEuros(grossTotalCents),
+            requestedDeposit: Number(depositNum.toFixed(2)),
+            totalCollected: centsToEuros(safeCollectedCents),
+            pendingToCollect: centsToEuros(pendingCents),
+            platformNetRecorded: centsToEuros(Math.max(0, platformNetCents)),
+            invoicedPaymentsCount,
+            uninvoicedCustomerPaymentsCount
+        };
+    }, [bookingPayments, formData.totalAmount, formData.deposit]);
+
+    const isPlatformChannel =
+        formData.channelId === 'booking' || formData.channelId === 'airbnb';
+
+    const paymentModalBookingObj = useMemo(() => {
+        if (!initialData?.id) return null;
+        return {
+            id: initialData.id,
+            reference: `RES-${String(initialData.id).slice(0, 8).toUpperCase()}`,
+            houseId: formData.houseId,
+            channelId: formData.channelId,
+            guestName: formData.guestName || initialData.guestName || 'Huésped',
+            checkIn: formData.checkIn || initialData.checkIn,
+            checkOut: formData.checkOut || initialData.checkOut,
+            totalAmount: paymentSummary.totalAmount,
+            netIncome: Number(formData.netIncome) || 0,
+            deposit: paymentSummary.requestedDeposit,
+            totalCollected: paymentSummary.totalCollected,
+            pendingToCollect: paymentSummary.pendingToCollect,
+            payments: bookingPayments
+        };
+    }, [initialData, formData, paymentSummary, bookingPayments]);
+
     return (
+        <>
         <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
             {calendarBlocksError && (
                 <div style={{
@@ -769,6 +858,196 @@ const BookingForm = ({ onClose, initialData = null }) => {
                 </div>
             </div>
 
+            {/* F6.3.4: Apartado compacto «Cobros de la reserva» (fuente única: invoicing_payments) */}
+            {INVOICING_ENABLED && (
+                <div
+                    data-testid="booking-payments-section"
+                    style={{
+                        border: '1px solid var(--color-border)',
+                        borderRadius: 'var(--radius-md)',
+                        padding: '0.85rem 0.95rem',
+                        backgroundColor: 'var(--color-surface)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '0.6rem'
+                    }}
+                >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontWeight: 700, fontSize: '0.88rem', color: 'var(--color-primary)' }}>
+                            <Wallet size={16} /> Cobros de la reserva
+                        </div>
+                        {initialData?.id && (
+                            <div style={{ display: 'inline-flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                                <button
+                                    type="button"
+                                    onClick={() => setShowPaymentModal(true)}
+                                    data-testid="booking-record-payment-btn"
+                                    style={{
+                                        padding: '0.38rem 0.78rem',
+                                        borderRadius: 'var(--radius-sm)',
+                                        border: 'none',
+                                        backgroundColor: 'var(--color-primary)',
+                                        color: 'white',
+                                        fontWeight: 700,
+                                        fontSize: '0.78rem',
+                                        cursor: 'pointer',
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '0.32rem'
+                                    }}
+                                >
+                                    <Wallet size={13} /> Registrar cobro
+                                </button>
+                                {!isPlatformChannel && paymentSummary.uninvoicedCustomerPaymentsCount > 0 && (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            onClose?.();
+                                            navigate('/invoicing');
+                                        }}
+                                        data-testid="booking-goto-invoicing-btn"
+                                        style={{
+                                            padding: '0.38rem 0.72rem',
+                                            borderRadius: 'var(--radius-sm)',
+                                            border: '1px solid var(--color-primary)',
+                                            backgroundColor: 'white',
+                                            color: 'var(--color-primary)',
+                                            fontWeight: 600,
+                                            fontSize: '0.77rem',
+                                            cursor: 'pointer',
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: '0.3rem'
+                                        }}
+                                    >
+                                        <FileText size={13} /> Preparar factura
+                                    </button>
+                                )}
+                            </div>
+                        )}
+                    </div>
+
+                    {!initialData?.id ? (
+                        <div style={{ fontSize: '0.78rem', color: 'var(--color-text-muted)' }}>
+                            Guarda primero la reserva para poder registrar cobros efectivos vinculados (evita cobros huérfanos).
+                        </div>
+                    ) : (
+                        <>
+                            {paymentsError && (
+                                <div style={{ fontSize: '0.76rem', color: '#991b1b', backgroundColor: '#fef2f2', border: '1px solid #fca5a5', borderRadius: '6px', padding: '0.4rem 0.6rem' }}>
+                                    {paymentsError}
+                                </div>
+                            )}
+
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: '0.5rem', fontSize: '0.79rem' }}>
+                                <div style={{ backgroundColor: '#f8fafc', padding: '0.45rem 0.6rem', borderRadius: '6px', border: '1px solid var(--color-border)' }}>
+                                    <div style={{ fontSize: '0.67rem', fontWeight: 700, color: 'var(--color-text-muted)', textTransform: 'uppercase' }}>Total alojamiento</div>
+                                    <strong style={{ fontSize: '0.92rem' }}>{formatCurrencyES(paymentSummary.totalAmount)}</strong>
+                                </div>
+                                <div style={{ backgroundColor: '#f8fafc', padding: '0.45rem 0.6rem', borderRadius: '6px', border: '1px solid var(--color-border)' }}>
+                                    <div style={{ fontSize: '0.67rem', fontWeight: 700, color: 'var(--color-text-muted)', textTransform: 'uppercase' }}>Señal solicitada</div>
+                                    <strong style={{ fontSize: '0.92rem' }}>{formatCurrencyES(paymentSummary.requestedDeposit)}</strong>
+                                </div>
+                                <div style={{ backgroundColor: '#f0fdf4', padding: '0.45rem 0.6rem', borderRadius: '6px', border: '1px solid #bbf7d0' }}>
+                                    <div style={{ fontSize: '0.67rem', fontWeight: 700, color: '#166534', textTransform: 'uppercase' }}>Cobrado huésped</div>
+                                    <strong data-testid="booking-total-collected" style={{ fontSize: '0.92rem', color: '#166534' }}>
+                                        {paymentsLoading ? '...' : formatCurrencyES(paymentSummary.totalCollected)}
+                                    </strong>
+                                </div>
+                                <div style={{ backgroundColor: '#fffbeb', padding: '0.45rem 0.6rem', borderRadius: '6px', border: '1px solid #fde68a' }}>
+                                    <div style={{ fontSize: '0.67rem', fontWeight: 700, color: '#92400e', textTransform: 'uppercase' }}>Pendiente cobro</div>
+                                    <strong data-testid="booking-pending-collect" style={{ fontSize: '0.92rem', color: '#92400e' }}>
+                                        {paymentsLoading ? '...' : formatCurrencyES(paymentSummary.pendingToCollect)}
+                                    </strong>
+                                </div>
+                            </div>
+
+                            {isPlatformChannel && paymentSummary.platformNetRecorded > 0 && (
+                                <div style={{ fontSize: '0.75rem', color: '#0369a1', backgroundColor: '#f0f9ff', border: '1px solid #bae6fd', borderRadius: '6px', padding: '0.35rem 0.6rem' }}>
+                                    Liquidación neta de plataforma registrada (informativa): <strong>{formatCurrencyES(paymentSummary.platformNetRecorded)}</strong>
+                                </div>
+                            )}
+
+                            {/* Historial compacto desplegable */}
+                            <div>
+                                <button
+                                    type="button"
+                                    onClick={() => setShowPaymentsHistory((v) => !v)}
+                                    data-testid="toggle-booking-payments-history"
+                                    style={{
+                                        background: 'none',
+                                        border: 'none',
+                                        padding: '0.2rem 0',
+                                        width: '100%',
+                                        display: 'flex',
+                                        justifyContent: 'space-between',
+                                        alignItems: 'center',
+                                        cursor: 'pointer',
+                                        fontSize: '0.77rem',
+                                        fontWeight: 600,
+                                        color: 'var(--color-text-muted)'
+                                    }}
+                                >
+                                    <span>Historial de cobros ({bookingPayments.length})</span>
+                                    {showPaymentsHistory ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                                </button>
+
+                                {showPaymentsHistory && (
+                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', marginTop: '0.35rem' }}>
+                                        {bookingPayments.length === 0 ? (
+                                            <div style={{ fontSize: '0.76rem', color: 'var(--color-text-muted)', padding: '0.45rem 0.6rem', backgroundColor: '#f8fafc', borderRadius: '6px' }}>
+                                                Sin cobros efectivos registrados. La señal solicitada no se considera cobrada hasta registrarla.
+                                            </div>
+                                        ) : (
+                                            bookingPayments.map((p) => (
+                                                <div
+                                                    key={p.id}
+                                                    style={{
+                                                        display: 'flex',
+                                                        justifyContent: 'space-between',
+                                                        alignItems: 'center',
+                                                        flexWrap: 'wrap',
+                                                        gap: '0.4rem',
+                                                        padding: '0.42rem 0.6rem',
+                                                        borderRadius: '6px',
+                                                        border: '1px solid var(--color-border)',
+                                                        backgroundColor: p.isReversed ? '#f8fafc' : 'white',
+                                                        fontSize: '0.76rem'
+                                                    }}
+                                                >
+                                                    <div>
+                                                        <strong>{formatDateES(p.paymentDate)}</strong> ·{' '}
+                                                        <strong style={{ color: p.movementType === 'reversal' ? '#991b1b' : '#166534' }}>
+                                                            {formatCurrencyES(p.amount)}
+                                                        </strong>{' '}
+                                                        · {p.paymentMethodLabel}
+                                                    </div>
+                                                    <div style={{ display: 'inline-flex', gap: '0.3rem', flexWrap: 'wrap' }}>
+                                                        <span style={{ fontSize: '0.68rem', fontWeight: 700, padding: '1px 6px', borderRadius: '999px', backgroundColor: p.paymentScope === 'platform_net_payout' ? '#e0f2fe' : '#f0fdf4', color: p.paymentScope === 'platform_net_payout' ? '#0369a1' : '#166534' }}>
+                                                            {p.paymentScope === 'platform_net_payout' ? 'Liquidación plataforma' : 'Cobro cliente'}
+                                                        </span>
+                                                        {p.isReversed && (
+                                                            <span style={{ fontSize: '0.68rem', fontWeight: 700, padding: '1px 6px', borderRadius: '999px', backgroundColor: '#e2e8f0', color: '#475569' }}>
+                                                                Revertido
+                                                            </span>
+                                                        )}
+                                                        {p.invoicedDocumentNumber && (
+                                                            <span style={{ fontSize: '0.68rem', fontWeight: 700, padding: '1px 6px', borderRadius: '999px', backgroundColor: '#dcfce7', color: '#166534' }}>
+                                                                Facturado ({p.invoicedDocumentNumber})
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            ))
+                                        )}
+                                    </div>
+                                )}
+                            </div>
+                        </>
+                    )}
+                </div>
+            )}
+
             <div style={{ 
                 display: 'flex', 
                 flexDirection: 'column', 
@@ -819,6 +1098,21 @@ const BookingForm = ({ onClose, initialData = null }) => {
                 </div>
             </div>
         </form>
+        {INVOICING_ENABLED && showPaymentModal && paymentModalBookingObj && (
+            <PaymentRecordModal
+                isOpen={showPaymentModal}
+                booking={paymentModalBookingObj}
+                houseName={HOUSES.find((h) => h.id === formData.houseId)?.name || formData.houseId}
+                onClose={() => setShowPaymentModal(false)}
+                onPaymentsChanged={loadBookingPayments}
+                onOpenInvoicing={() => {
+                    setShowPaymentModal(false);
+                    onClose?.();
+                    navigate('/invoicing');
+                }}
+            />
+        )}
+        </>
     );
 };
 

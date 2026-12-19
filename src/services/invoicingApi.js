@@ -214,6 +214,23 @@ export async function downloadInvoicesZipApi(ids, { extraFiles = [], zipName = '
   return { blob, filename };
 }
 
+export async function fetchBookingPaymentsApi(bookingId) {
+  const headers = await getAuthHeaders();
+  const res = await fetch(
+    `${INVOICING_PAYMENTS_ENDPOINT}&bookingId=${encodeURIComponent(bookingId)}`,
+    {
+      method: 'GET',
+      headers
+    }
+  );
+
+  const payload = await res.json().catch(() => null);
+  if (!res.ok || !payload?.ok) {
+    throw new Error(payload?.error || `No se pudieron cargar los cobros de la reserva (HTTP ${res.status}).`);
+  }
+  return Array.isArray(payload.payments) ? payload.payments : [];
+}
+
 export async function recordPaymentApi(paymentPayload) {
   const headers = await getAuthHeaders();
   const res = await fetch(INVOICING_PAYMENTS_ENDPOINT, {
