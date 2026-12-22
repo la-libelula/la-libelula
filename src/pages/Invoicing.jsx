@@ -468,6 +468,8 @@ const Invoicing = () => {
         classification: 'normal'
       });
       await loadBookings();
+      setActiveTab('pending');
+      setPendingViewFilter('pending');
       showTemporaryFeedback(`Reserva ${booking.reference} recuperada en pendientes de facturación.`);
     } catch (err) {
       setBookingsError(err?.message || 'No se pudo recuperar la facturación de la reserva.');
@@ -1385,7 +1387,12 @@ const Invoicing = () => {
             <button
               key={tab.id}
               type="button"
-              onClick={() => setActiveTab(tab.id)}
+              onClick={() => {
+                setActiveTab(tab.id);
+                if (tab.id === 'pending') {
+                  setPendingViewFilter('pending');
+                }
+              }}
               data-testid={`subtab-${tab.id}`}
               className="inv-subtab-btn"
               style={{
