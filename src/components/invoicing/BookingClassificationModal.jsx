@@ -1,21 +1,85 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { X, Clock, Ban, AlertTriangle, Info } from 'lucide-react';
 import { formatCurrencyES, formatDateES } from '../../utils/invoicingCalculator';
 import { setBookingClassificationApi } from '../../services/invoicingApi';
 
 const DEFERRED_OPTIONS = [
   { value: 'fiscal_clarification', label: 'Pendiente de aclaración fiscal' },
+  { value: 'expense_reimbursement', label: 'Reembolso de gastos justificados (aclaración fiscal)' },
   { value: 'awaiting_customer_data', label: 'Esperando datos fiscales del cliente' },
   { value: 'awaiting_payment_confirmation', label: 'Esperando confirmación de cobro' },
-  { value: 'other', label: 'Otro motivo' }
+  { value: 'other', label: 'Otros motivos (descripción obligatoria)' }
 ];
 
 const NON_BILLABLE_OPTIONS = [
-  { value: 'friends_family_free', label: 'Estancia gratuita de amigos o familiares' },
-  { value: 'owner_personal_use', label: 'Uso personal de la vivienda' },
-  { value: 'cancelled_no_payment', label: 'Reserva cancelada sin cobro' },
-  { value: 'other_justified', label: 'Otro motivo justificado' }
+  { value: 'owner_personal_use', label: 'Uso propio de la vivienda' },
+  { value: 'friends_family_free', label: 'Cesión gratuita a familiares o amigos' },
+  { value: 'expense_reimbursement', label: 'Reembolso de gastos justificados' },
+  { value: 'cancelled_booking', label: 'Reserva cancelada' },
+  { value: 'duplicate_or_erroneous', label: 'Reserva duplicada o errónea' },
+  { value: 'other_justified', label: 'Otros motivos (descripción obligatoria)' }
 ];
+
+const COMMERCIAL_OTA_CHANNELS = new Set(['booking', 'airbnb']);
+
+function evaluateClientClassification(mode, reasonCode, booking) {
+  const totalAmount = Number(booking?.totalAmount || 0);
+  const totalCollected = Number(booking?.totalCollected || 0);
+  const channel = String(booking?.channelId || '').trim().toLowerCase();
+  const isCommercialOta = COMMERCIAL_OTA_CHANNELS.has(channel);
+
+  if (mode !== 'non_billable') {
+    return { effectiveClassification: 'deferred', requiresFiscalClarification: false, reasonHint: '' };
+  }
+
+  if (totalCollected > 0) {
+    return {
+      effectiveClassification: 'deferred',
+      requiresFiscalClarification: true,
+      reasonHint:
+        'Esta reserva tiene cobros efectivos registrados. Para proteger la trazabilidad fiscal, no se excluye directamente del control fiscal: se registrará como «Pendiente de aclaración fiscal» conservando su importe.'
+    };
+  }
+
+  if (reasonCode === 'expense_reimbursement' && totalAmount > 0) {
+    return {
+      effectiveClassification: 'deferred',
+      requiresFiscalClarification: true,
+      reasonHint:
+        'Los reembolsos de gastos con importe económico requieren revisión fiscal previa. Se registrará como «Pendiente de aclaración fiscal» conservando su importe de ' +
+        formatCurrencyES(totalAmount) +
+        ' en los controles fiscales.'
+    };
+  }
+
+  if (reasonCode === 'other_justified' && totalAmount > 0) {
+    return {
+      effectiveClassification: 'deferred',
+      requiresFiscalClarification: true,
+      reasonHint:
+        'Una reserva con importe positivo y motivo genérico no puede excluirse directamente como no facturable. Se registrará como «Pendiente de aclaración fiscal» conservando su importe.'
+    };
+  }
+
+  if (
+    isCommercialOta &&
+    totalAmount > 0 &&
+    (reasonCode === 'owner_personal_use' || reasonCode === 'friends_family_free')
+  ) {
+    return {
+      effectiveClassification: 'deferred',
+      requiresFiscalClarification: true,
+      reasonHint:
+        'Una reserva procedente de plataforma comercial con importe positivo no puede excluirse directamente por uso propio o cesión gratuita. Se registrará como «Pendiente de aclaración fiscal».'
+    };
+  }
+
+  return {
+    effectiveClassification: 'non_billable',
+    requiresFiscalClarification: false,
+    reasonHint: ''
+  };
+}
 
 const BookingClassificationModal = ({ isOpen, mode, booking, houseName, onClose, onSaved }) => {
   const [activeMode, setActiveMode] = useState(mode || 'deferred');
@@ -37,50 +101,38 @@ const BookingClassificationModal = ({ isOpen, mode, booking, houseName, onClose,
     setError('');
   }, [isOpen, mode, booking?.id]);
 
+  const evaluation = useMemo(
+    () => evaluateClientClassification(activeMode, reasonCode, booking),
+    [activeMode, reasonCode, booking]
+  );
+
   if (!isOpen || !booking) return null;
 
-  const isNonBillable = activeMode === 'non_billable';
-  const hasEconomicActivity =
-    Number(booking.totalAmount || 0) > 0 ||
-    Number(booking.totalCollected || 0) > 0 ||
-    Number(booking.deposit || 0) > 0 ||
-    Number(booking.invoicingState?.invoicedAmount || 0) > 0;
+  const isNonBillableMode = activeMode === 'non_billable';
+  const effectiveIsNonBillable = evaluation.effectiveClassification === 'non_billable';
   const hasIssuedInvoices = Number(booking.invoicingState?.invoicedAmount || 0) > 0;
-
-  const handleSwitchToDeferredFiscal = () => {
-    setActiveMode('deferred');
-    setReasonCode('fiscal_clarification');
-    setError('');
-  };
+  const requiresNotes = reasonCode === 'other_justified' || reasonCode === 'other';
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (submitting) return;
+    if (submitting || hasIssuedInvoices) return;
     setError('');
 
-    if (isNonBillable) {
-      if (hasEconomicActivity) {
-        setError(
-          'Esta reserva tiene importes o cobros registrados. Utiliza «Aplazar por aclaración fiscal» en lugar de marcarla como no facturable.'
-        );
-        return;
-      }
-      if (notes.trim().length < 5) {
-        setError('Las observaciones son obligatorias para justificar una estancia no facturable (mínimo 5 caracteres).');
-        return;
-      }
+    if (requiresNotes && notes.trim().length < 5) {
+      setError('La descripción es obligatoria cuando se selecciona «Otros motivos» (mínimo 5 caracteres).');
+      return;
     }
 
     setSubmitting(true);
     try {
       await setBookingClassificationApi({
         bookingId: booking.id,
-        classification: activeMode,
+        classification: evaluation.effectiveClassification,
         reasonCode,
-        reviewDate: !isNonBillable && reviewDate ? reviewDate : null,
+        reviewDate: !effectiveIsNonBillable && reviewDate ? reviewDate : null,
         notes: notes.trim()
       });
-      await onSaved?.(activeMode);
+      await onSaved?.(evaluation.effectiveClassification);
       onClose?.();
     } catch (err) {
       setError(err?.message || 'No se pudo guardar la clasificación.');
@@ -130,7 +182,7 @@ const BookingClassificationModal = ({ isOpen, mode, booking, houseName, onClose,
           borderRadius: 'var(--radius-lg)',
           boxShadow: 'var(--shadow-premium)',
           width: '100%',
-          maxWidth: '520px',
+          maxWidth: '540px',
           overflow: 'hidden'
         }}
         onClick={(e) => e.stopPropagation()}
@@ -138,7 +190,7 @@ const BookingClassificationModal = ({ isOpen, mode, booking, houseName, onClose,
         <div
           style={{
             padding: '0.88rem 1.1rem',
-            backgroundColor: isNonBillable ? '#475569' : '#92400e',
+            backgroundColor: effectiveIsNonBillable ? '#475569' : '#92400e',
             color: 'white',
             display: 'flex',
             alignItems: 'center',
@@ -147,10 +199,10 @@ const BookingClassificationModal = ({ isOpen, mode, booking, houseName, onClose,
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-            {isNonBillable ? <Ban size={18} /> : <Clock size={18} />}
+            {effectiveIsNonBillable ? <Ban size={18} /> : <Clock size={18} />}
             <div>
               <h3 style={{ margin: 0, fontSize: '0.98rem', fontWeight: 700, color: 'white' }}>
-                {isNonBillable ? 'Marcar como no facturable' : 'Aplazar facturación'}
+                {isNonBillableMode ? 'Clasificar reserva como no facturable' : 'Pendiente de aclaración fiscal'}
               </h3>
               <div style={{ fontSize: '0.74rem', opacity: 0.9 }}>
                 {booking.guestName} · {houseName} · {booking.reference}
@@ -219,108 +271,24 @@ const BookingClassificationModal = ({ isOpen, mode, booking, houseName, onClose,
             </div>
           )}
 
-          {isNonBillable && !hasIssuedInvoices && hasEconomicActivity && (
-            <div
-              role="alert"
-              data-testid="non-billable-economic-block"
-              style={{
-                backgroundColor: '#fffbeb',
-                border: '1.5px solid #f59e0b',
-                borderRadius: 'var(--radius-sm)',
-                padding: '0.72rem 0.85rem',
-                color: '#92400e',
-                fontSize: '0.81rem',
-                lineHeight: 1.42,
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '0.55rem'
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.45rem' }}>
-                <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: '2px' }} />
-                <span>
-                  Esta reserva registra importes positivos, anticipo solicitado o cobros efectivos. No puede excluirse directamente como no facturable sin aclarar su tratamiento fiscal.
-                </span>
-              </div>
-              <div>
-                <button
-                  type="button"
-                  onClick={handleSwitchToDeferredFiscal}
-                  data-testid="switch-to-deferred-fiscal-btn"
-                  style={{
-                    padding: '0.42rem 0.78rem',
-                    borderRadius: 'var(--radius-sm)',
-                    border: 'none',
-                    backgroundColor: '#92400e',
-                    color: 'white',
-                    fontWeight: 700,
-                    fontSize: '0.78rem',
-                    cursor: 'pointer'
-                  }}
-                >
-                  Aplazar por aclaración fiscal
-                </button>
-              </div>
-            </div>
-          )}
-
-          {!isNonBillable && (
-            <div
-              style={{
-                backgroundColor: '#f8fafc',
-                border: '1px solid #cbd5e1',
-                borderRadius: 'var(--radius-sm)',
-                padding: '0.55rem 0.75rem',
-                fontSize: '0.77rem',
-                color: '#334155',
-                display: 'flex',
-                alignItems: 'flex-start',
-                gap: '0.45rem'
-              }}
-            >
-              <Info size={14} style={{ flexShrink: 0, marginTop: '2px' }} />
-              <span>
-                Aparta temporalmente la reserva del listado habitual, pero su importe sigue contabilizándose como <strong>pendiente de facturar</strong> y puedes recuperarla en cualquier momento.
-              </span>
-            </div>
-          )}
-
-          {isNonBillable && !hasEconomicActivity && (
-            <div
-              style={{
-                backgroundColor: '#f8fafc',
-                border: '1px solid #cbd5e1',
-                borderRadius: 'var(--radius-sm)',
-                padding: '0.55rem 0.75rem',
-                fontSize: '0.76rem',
-                color: '#334155',
-                display: 'flex',
-                alignItems: 'flex-start',
-                gap: '0.45rem'
-              }}
-            >
-              <Info size={14} style={{ flexShrink: 0, marginTop: '2px' }} />
-              <span>
-                Esta clasificación administrativa no determina por sí sola el tratamiento fiscal de la estancia. Podrás consultarla y recuperar su facturación en cualquier momento.
-              </span>
-            </div>
-          )}
-
-          {(!isNonBillable || !hasEconomicActivity) && !hasIssuedInvoices && (
+          {!hasIssuedInvoices && (
             <>
               <div>
                 <label style={labelStyle} htmlFor="class-reason">
-                  {isNonBillable ? 'Motivo de exclusión' : 'Motivo del aplazamiento'}{' '}
+                  {isNonBillableMode ? 'Motivo de clasificación' : 'Motivo de aclaración fiscal'}{' '}
                   <span style={{ color: '#dc2626' }}>*</span>
                 </label>
                 <select
                   id="class-reason"
                   value={reasonCode}
-                  onChange={(e) => setReasonCode(e.target.value)}
+                  onChange={(e) => {
+                    setReasonCode(e.target.value);
+                    setError('');
+                  }}
                   data-testid="classification-reason-select"
                   style={inputStyle}
                 >
-                  {(isNonBillable ? NON_BILLABLE_OPTIONS : DEFERRED_OPTIONS).map((opt) => (
+                  {(isNonBillableMode ? NON_BILLABLE_OPTIONS : DEFERRED_OPTIONS).map((opt) => (
                     <option key={opt.value} value={opt.value}>
                       {opt.label}
                     </option>
@@ -328,7 +296,70 @@ const BookingClassificationModal = ({ isOpen, mode, booking, houseName, onClose,
                 </select>
               </div>
 
-              {!isNonBillable && (
+              {evaluation.requiresFiscalClarification ? (
+                <div
+                  role="status"
+                  data-testid="fiscal-clarification-notice"
+                  style={{
+                    backgroundColor: '#fffbeb',
+                    border: '1.5px solid #f59e0b',
+                    borderRadius: 'var(--radius-sm)',
+                    padding: '0.7rem 0.82rem',
+                    color: '#92400e',
+                    fontSize: '0.8rem',
+                    lineHeight: 1.42,
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: '0.45rem'
+                  }}
+                >
+                  <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: '2px' }} />
+                  <span>{evaluation.reasonHint}</span>
+                </div>
+              ) : effectiveIsNonBillable ? (
+                <div
+                  data-testid="non-billable-eligible-notice"
+                  style={{
+                    backgroundColor: '#f8fafc',
+                    border: '1px solid #cbd5e1',
+                    borderRadius: 'var(--radius-sm)',
+                    padding: '0.58rem 0.75rem',
+                    fontSize: '0.77rem',
+                    color: '#334155',
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: '0.45rem',
+                    lineHeight: 1.4
+                  }}
+                >
+                  <Info size={14} style={{ flexShrink: 0, marginTop: '2px' }} />
+                  <span>
+                    Se retirará de <strong>Pendientes de facturar</strong> y se descontará del importe pendiente, manteniendo intacta la reserva en el calendario y sus registros económicos. Podrás usar <strong>«Recuperar para facturación»</strong> en cualquier momento.
+                  </span>
+                </div>
+              ) : (
+                <div
+                  style={{
+                    backgroundColor: '#f8fafc',
+                    border: '1px solid #cbd5e1',
+                    borderRadius: 'var(--radius-sm)',
+                    padding: '0.58rem 0.75rem',
+                    fontSize: '0.77rem',
+                    color: '#334155',
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: '0.45rem',
+                    lineHeight: 1.4
+                  }}
+                >
+                  <Info size={14} style={{ flexShrink: 0, marginTop: '2px' }} />
+                  <span>
+                    La operación quedará en <strong>Pendientes de aclaración fiscal</strong> conservando su importe en los controles fiscales hasta que decidas facturarla o recuperarla.
+                  </span>
+                </div>
+              )}
+
+              {!effectiveIsNonBillable && (
                 <div>
                   <label style={labelStyle} htmlFor="class-review-date">
                     Fecha prevista de revisión (opcional)
@@ -346,7 +377,13 @@ const BookingClassificationModal = ({ isOpen, mode, booking, houseName, onClose,
 
               <div>
                 <label style={labelStyle} htmlFor="class-notes">
-                  Observaciones {isNonBillable ? <span style={{ color: '#dc2626' }}>* (obligatorio)</span> : '(opcional)'}
+                  {requiresNotes ? (
+                    <>
+                      Descripción del motivo <span style={{ color: '#dc2626' }}>* (obligatorio)</span>
+                    </>
+                  ) : (
+                    'Observaciones / justificación (opcional)'
+                  )}
                 </label>
                 <textarea
                   id="class-notes"
@@ -354,9 +391,9 @@ const BookingClassificationModal = ({ isOpen, mode, booking, houseName, onClose,
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
                   placeholder={
-                    isNonBillable
-                      ? 'Justifica brevemente la clasificación (ej.: estancia familiar sin contraprestación).'
-                      : 'Añade una nota de seguimiento si lo deseas.'
+                    requiresNotes
+                      ? 'Describe el motivo de la clasificación (mínimo 5 caracteres).'
+                      : 'Añade una nota justificativa o de seguimiento si lo deseas.'
                   }
                   data-testid="classification-notes-input"
                   style={{ ...inputStyle, resize: 'vertical', fontFamily: 'inherit' }}
@@ -399,7 +436,7 @@ const BookingClassificationModal = ({ isOpen, mode, booking, houseName, onClose,
             >
               Cancelar
             </button>
-            {(!isNonBillable || !hasEconomicActivity) && !hasIssuedInvoices && (
+            {!hasIssuedInvoices && (
               <button
                 type="submit"
                 disabled={submitting}
@@ -408,7 +445,7 @@ const BookingClassificationModal = ({ isOpen, mode, booking, houseName, onClose,
                   padding: '0.5rem 0.98rem',
                   borderRadius: 'var(--radius-sm)',
                   border: 'none',
-                  backgroundColor: isNonBillable ? '#475569' : '#92400e',
+                  backgroundColor: effectiveIsNonBillable ? '#475569' : '#92400e',
                   color: 'white',
                   fontWeight: 700,
                   fontSize: '0.82rem',
@@ -418,9 +455,9 @@ const BookingClassificationModal = ({ isOpen, mode, booking, houseName, onClose,
               >
                 {submitting
                   ? 'Guardando...'
-                  : isNonBillable
+                  : effectiveIsNonBillable
                     ? 'Confirmar no facturable'
-                    : 'Confirmar aplazamiento'}
+                    : 'Registrar pendiente de aclaración fiscal'}
               </button>
             )}
           </div>

@@ -61,6 +61,7 @@ import {
   saveBookingCustomerApi
 } from '../services/invoicingApi';
 import { buildIssuedInvoicesCsv, buildFiscalSummaryCsv, buildVatRegisterCsv } from '../utils/invoicingCsvExport';
+import { useAuth } from '../context/AuthContext';
 import './Invoicing.css';
 
 const KIND_BADGE = {
@@ -76,6 +77,7 @@ const HOUSE_COLORS = {
 };
 
 const Invoicing = () => {
+  const { user } = useAuth();
   const [activeTab, setActiveTab] = useState('pending'); // pending | drafts | issued | summary
 
   // Filtros globales
@@ -431,12 +433,13 @@ const Invoicing = () => {
     [allActiveUninvoicedBookings, houseFilter, channelFilter, dateFrom, dateTo, searchQuery]
   );
 
-  // Las reservas aplazadas siguen computando como pendientes; las no facturables se excluyen (salvo que tengan importe o cobro)
+  // Las operaciones pendientes de aclaración fiscal conservan su importe en el contador;
+  // las justificadamente no facturables (sin cobros efectivos ni facturas emitidas) se descuentan.
   const totalPendingAmount = useMemo(() => {
     let cents = 0;
     for (const b of allFilteredActiveUninvoicedForKpi) {
       const clsStatus = b.billingClassification?.status || 'normal';
-      if (clsStatus === 'non_billable' && b.invoicingState.pendingAmount <= 0 && (b.totalCollected || 0) <= 0) {
+      if (clsStatus === 'non_billable' && (b.totalCollected || 0) <= 0 && b.invoicingState.invoicedAmount <= 0) {
         continue;
       }
       const c = eurosToCents(b.invoicingState.pendingAmount);
@@ -444,6 +447,16 @@ const Invoicing = () => {
     }
     return centsToEuros(cents);
   }, [allFilteredActiveUninvoicedForKpi]);
+
+  // Subtotal informativo de la vista filtrada actual (no altera los totales fiscales generales)
+  const filteredViewSubtotal = useMemo(() => {
+    let cents = 0;
+    for (const b of filteredPending) {
+      const c = eurosToCents(b.invoicingState?.pendingAmount ?? b.totalAmount ?? 0);
+      if (!Number.isNaN(c)) cents += c;
+    }
+    return centsToEuros(cents);
+  }, [filteredPending]);
 
   const handleRecoverBooking = async (booking) => {
     if (recoveringBookingId) return;
@@ -1395,8 +1408,8 @@ const Invoicing = () => {
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.55rem' }}>
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }} role="group" aria-label="Filtro de estado de reservas pendientes">
               {[
-                { id: 'pending', label: `Pendientes (${pendingStatusCounts.normal})` },
-                { id: 'deferred', label: `Aplazadas (${pendingStatusCounts.deferred})` },
+                { id: 'pending', label: `Pendientes de facturar (${pendingStatusCounts.normal})` },
+                { id: 'deferred', label: `Pendientes de aclaración fiscal (${pendingStatusCounts.deferred})` },
                 { id: 'non_billable', label: `No facturables (${pendingStatusCounts.nonBillable})` },
                 { id: 'all', label: `Todas activas (${pendingStatusCounts.all})` },
                 { id: 'boundary', label: `Revisión frontera (${pendingStatusCounts.boundary})` },
@@ -1446,6 +1459,35 @@ const Invoicing = () => {
             </div>
           </div>
 
+          {(pendingViewFilter === 'deferred' || pendingViewFilter === 'non_billable') && filteredPending.length > 0 && (
+            <div
+              data-testid={`view-subtotal-${pendingViewFilter}`}
+              style={{
+                fontSize: '0.78rem',
+                color: pendingViewFilter === 'non_billable' ? '#475569' : '#92400e',
+                backgroundColor: pendingViewFilter === 'non_billable' ? '#f8fafc' : '#fffbeb',
+                border: `1px solid ${pendingViewFilter === 'non_billable' ? '#cbd5e1' : '#fde68a'}`,
+                borderRadius: 'var(--radius-sm)',
+                padding: '0.5rem 0.8rem',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: '0.5rem'
+              }}
+            >
+              <span>
+                {pendingViewFilter === 'non_billable'
+                  ? `Operaciones no facturables mostradas: ${filteredPending.length} · Importe original excluido de facturación:`
+                  : `Operaciones pendientes de aclaración fiscal: ${filteredPending.length} · Importe bajo control fiscal:`}{' '}
+                <strong className="inv-money">{formatCurrencyES(filteredViewSubtotal)}</strong>
+              </span>
+              <span style={{ fontSize: '0.72rem', opacity: 0.85 }}>
+                Subtotal informativo de esta vista (no altera los totales fiscales generales)
+              </span>
+            </div>
+          )}
+
           {bookingsLoading ? (
             <div style={{ ...cardStyle, textAlign: 'center', color: 'var(--color-text-muted)', padding: '2rem' }}>
               {fiscalRuntime.isProductionFiscal ? 'Cargando reservas...' : 'Cargando reservas desde STAGING...'}
@@ -1463,7 +1505,7 @@ const Invoicing = () => {
                 : pendingViewFilter === 'boundary'
                   ? `No hay estancias que atraviesen el ${formatDateES(billingStartDate)} ni anticipos previos al alta fiscal para los filtros seleccionados.`
                   : pendingViewFilter === 'deferred'
-                    ? 'No hay reservas aplazadas para los filtros seleccionados.'
+                    ? 'No hay reservas pendientes de aclaración fiscal para los filtros seleccionados.'
                     : pendingViewFilter === 'non_billable'
                       ? 'No hay reservas marcadas como no facturables para los filtros seleccionados.'
                       : `No hay reservas pendientes de facturar con entrada desde el ${formatDateES(billingStartDate)} para los filtros seleccionados.`}
@@ -1526,7 +1568,7 @@ const Invoicing = () => {
                           data-testid={`badge-deferred-${b.id}`}
                           style={{ fontSize: '0.71rem', fontWeight: 700, backgroundColor: '#fef3c7', color: '#92400e', padding: '2px 8px', borderRadius: '999px', border: '1px solid #f59e0b' }}
                         >
-                          Aplazada
+                          Pendiente de aclaración fiscal
                         </span>
                       )}
                       {isNonBillable && (
@@ -1598,9 +1640,18 @@ const Invoicing = () => {
                           lineHeight: 1.38
                         }}
                       >
-                        <strong>{cls.reasonLabel || (isNonBillable ? 'No facturable' : 'Aplazada')}</strong>
+                        <strong>{cls.reasonLabel || (isNonBillable ? 'No facturable' : 'Pendiente de aclaración fiscal')}</strong>
                         {cls.reviewDate && <> · Revisión prevista: <strong>{formatDateES(cls.reviewDate)}</strong></>}
                         {cls.notes && <> — {cls.notes}</>}
+                        <div style={{ fontSize: '0.7rem', opacity: 0.82, marginTop: '0.2rem' }}>
+                          {cls.classifiedAt && <>Registrado el {formatDateES(cls.classifiedAt.slice(0, 10))}</>}
+                          {cls.updatedBy && (
+                            <>
+                              {cls.classifiedAt ? ' · ' : ''}
+                              Responsable: {cls.updatedBy === user?.id ? (user?.email || 'Administrador') : `Admin (${String(cls.updatedBy).slice(0, 8)})`}
+                            </>
+                          )}
+                        </div>
                       </div>
                     )}
 
@@ -1693,7 +1744,7 @@ const Invoicing = () => {
                           gap: '0.38rem'
                         }}
                       >
-                        <RotateCcw size={14} /> {recoveringBookingId === b.id ? 'Recuperando...' : 'Recuperar facturación'}
+                        <RotateCcw size={14} /> {recoveringBookingId === b.id ? 'Recuperando...' : 'Recuperar para facturación'}
                       </button>
                     ) : (
                       <>
@@ -1812,7 +1863,7 @@ const Invoicing = () => {
                                     gap: '0.45rem'
                                   }}
                                 >
-                                  <Clock size={14} /> Aplazar facturación
+                                  <Clock size={14} /> Pendiente de aclaración fiscal
                                 </button>
                                 <button
                                   type="button"
@@ -2861,8 +2912,8 @@ const Invoicing = () => {
             await loadBookings();
             showTemporaryFeedback(
               savedMode === 'non_billable'
-                ? `Reserva ${classificationModal.booking.reference} marcada como no facturable.`
-                : `Facturación aplazada para la reserva ${classificationModal.booking.reference}.`
+                ? `Reserva ${classificationModal.booking.reference} clasificada como no facturable.`
+                : `Reserva ${classificationModal.booking.reference} registrada como pendiente de aclaración fiscal.`
             );
           }}
         />
